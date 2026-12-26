@@ -36,6 +36,6 @@ For collaboration on cohort resources, sample sharing, or translational dermatol
   </div>
   {% include bib_search.liquid %}
   <div class="publications">
-    {% bibliography --query @*[year>=2020,web_show!=false,retracted!=true,clinical=true] %}
+    {% bibliography --query @*[year>=2020,attribution=approved,web_show!=false,retracted!=true,clinical=true] %}
   </div>
 </div>

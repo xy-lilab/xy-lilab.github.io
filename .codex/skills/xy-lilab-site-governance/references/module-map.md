@@ -121,8 +121,7 @@ The site is a single-version Jekyll build rooted at `/` (English) and `/zh/` (Ch
   - queries PubMed for new lab papers and appends classified BibTeX entries to `_bibliography/papers.bib`
   - searches the full public publication window (2020 onward), scoped to roster author names plus institutional affiliations; late-indexed older publications must remain discoverable
   - paginates ESearch results with the supported `pub date` sort, verifies that all matching IDs were retrieved, and fails explicitly rather than silently truncating results at a page/API limit
-  - include all byline positions, including ordinary collaborations, with an exact full roster name and the matching author's own qualifying institutional affiliation. Preserve byline order in lab_authors and deduplicate by PMID or DOI
-  - apply the team authorship rules in README.md for both languages. Keep unresolved roles pending. Verify shared first authorship, correspondence, and equal contribution from publisher notes. Never infer these roles solely from position or email
+  - search across author positions, deduplicate by PMID or DOI and record team members in byline order. Use the team authorship rules in README.md for both languages. Resolve each author's identity and affiliations separately. Verify correspondence and shared contributions independently. Preserve manual decisions and hold uncertain papers for review.
   - backfills missing abstracts on existing entries before searching for new papers, using PubMed first, PMC second, OpenAlex by DOI, and a batched Semantic Scholar DOI lookup last; all sources pass content-level rejection for correction notices, letter/editorial body text, data statements, and publisher disclaimers, while secondary-index fallback additionally excludes letters, editorials, corrections, and case reports; it never invents an abstract
   - joins every PubMed `AbstractText` section (including section labels) instead of keeping only the first structured-abstract section
   - impact factor + JCR quartile come from `scripts/jcr_lookup.py` (committed JCR data), not a third-party package or network call
@@ -165,7 +164,7 @@ The site is a single-version Jekyll build rooted at `/` (English) and `/zh/` (Ch
 - If the change is a navigation taxonomy change, update `_includes/nav.liquid` for both languages and update the skill first.
 - If the change touches publication rendering (list or detail), update `_layouts/bib.liquid` or `_layouts/paper-detail-router.html` — and update the skill first when rendering rules change.
 - Every visible publication's title and `Read more` / `查看详情` link share the internal bibliography detail URL, independent of abstract availability; the DOI is the outward publisher route. The detail page renders the stored abstract or an explicit unavailable message with a publisher route. Abstracts remain genuine source text stored in `papers.bib`, not generated summaries or UI placeholders.
-- Correction, erratum, and corrigendum records are excluded from `papers.bib` entirely, because even hidden jekyll-scholar entries generate public detail routes; `scripts/fetch_publications.py` skips them before append.
+- Correction, erratum, and corrigendum records are excluded from `papers.bib` entirely, as maintenance notices are outside the research list; `scripts/fetch_publications.py` skips them before append.
 - Automation scripts are shared by humans and scheduled workflows. Keep their CLI contract and output location stable.
 
 ## Skill-First Structural Triggers

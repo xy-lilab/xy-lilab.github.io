@@ -1,13 +1,14 @@
 # English UI strings
 nav:
   home: Home
-  projects: Research
+  research: Research
   publications: Publications
-  people: Team
-  clinical: Clinical Research
-  news: News
-  software: Software
-  careers: Careers
+  people: People
+  clinical: Clinical
+  join: Join Us
+  contact: Contact
+  toggle: Toggle navigation
+  back_to_top: Back to top
 
 hero:
   subtitle: "Xiangya Hospital, Central South University · Department of Dermatology"

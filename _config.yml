@@ -187,7 +187,7 @@ scholar:
     class: bib-entry
 
   # Also controls detail generation. Keep narrower list queries in sync.
-  query: "@*[year>=2020,web_show!=false,retracted!=true]"
+  query: "@*[year>=2020,attribution=approved,web_show!=false,retracted!=true]"
   group_by: year
   group_order: descending
   # sort_if is zero-padded (e.g. "011.80") so jekyll-scholar's string sort == numeric sort

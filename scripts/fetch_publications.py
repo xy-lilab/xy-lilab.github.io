@@ -8,7 +8,7 @@ never generated.
 
 Filters:
   1. Affiliation: Xiangya Hospital OR Central South University
-  2. Any author with a matching roster name and their own lab affiliation qualifies
+  2. Verify team correspondence or first-listed membership before display
   3. Only papers from 2020 onwards
   4. Skips duplicate PMIDs and DOIs
 
@@ -117,7 +117,11 @@ def build_pubmed_query(members):
         author_terms.append(f'"{surname} {given}"[Author]')
     authors = " OR ".join(author_terms)
     affiliations = " OR ".join(f'"{a}"[Affiliation]' for a in AFFILIATIONS)
-    return f"({authors}) AND ({affiliations}) AND ({MIN_YEAR}:3000[Date - Publication])"
+    # Include students and other departmental groups outside the public roster.
+    department = '("Xiangya Hospital"[Affiliation] AND dermatology[Affiliation])'
+    aging = '("Hunan Key Laboratory of Aging Biology"[Affiliation] OR "Key Laboratory of Aging Biology of Hunan Province"[Affiliation])'
+    return (f"((({authors}) AND ({affiliations})) OR {department} OR {aging}) "
+            f"AND ({MIN_YEAR}:3000[Date - Publication])")
 
 
 def pubmed_search(query, retmax=2000):
@@ -357,6 +361,7 @@ def get_author_list(article):
             affil_parts.append(ai.findtext("Affiliation", ""))
         authors.append({
             "collective": author.findtext("CollectiveName", "").strip(),
+            "equal_contribution": author.get("EqualContrib", "").upper() == "Y",
             "last": last,
             "fore": fore,
             "initials": initials,
@@ -372,17 +377,91 @@ def normalize_name(name):
     return re.sub(r"[^a-z]", "", name.lower())
 
 
+AGING_LAB = re.compile(r"\b(?:hu\s*nan (?:provincial )?key laborat[oa]ry (?:of|for) age?ing biology"
+                       r"|key laboratory of (?:age?ing biology|the biology of age?ing) of hu\s*nan province)\b", re.I)
+XIANGYA = re.compile(r"(?:^|[,;:]|\bof\b|\bdermatology\b)\s*(?:the )?xiangya hospital\b", re.I)
+
+
 def is_lab_affiliation(affiliation):
-    """Require both terms in one affiliation and a distinct institution name."""
-    text = normalize_text(affiliation).lower()
-    if re.search(r"\bhunan key laboratory (?:of|for) aging biology\b", text):
-        return True
-    if ";" in text and len(re.findall(r"\bhospital\b", text)) > 1:
-        return any(is_lab_affiliation(part) for part in text.split(";"))
-    # A suffix match also accepts the Second and Third Xiangya Hospitals.
-    return "dermatol" in text and bool(re.search(
-        r"(?:^|[,;:]|\bof\b|\bdermatology\b)\s*(?:the )?xiangya hospital\b", text
-    ))
+    """Never assemble a match from different institutions or departments."""
+    for part in re.split(r"[;\n]", affiliation):
+        text = normalize_text(part).lower()
+        if AGING_LAB.search(text):
+            return True
+        if ("dermatol" in text and XIANGYA.search(text)
+                and len(re.findall(r"\bhospital\b", text)) == 1):
+            return True
+    return False
+
+
+def first_affiliation(paper):
+    authors = paper.get("authors", [])
+    if not authors or authors[0].get("collective"):
+        return ""
+    line = authors[0].get("affiliations", "").split("\n", 1)[0].strip()
+    # One numbered address may list several research centres after the department.
+    if re.match(r"^department of dermatology;\s*(?:hunan [^;]*;\s*)*hunan [^;]*, xiangya hospital\b", line, re.I) and line.lower().count("hospital") == 1:
+        return line.split(";", 1)[0] + ", Xiangya Hospital"
+    return line.split(";", 1)[0].strip()
+
+
+def verified_first_names(bib_content):
+    """Only published, individually checked names. Never import a private student directory."""
+    return set(re.findall(r"(?m)^\s*verified_first_author=\{([^}]+)\}", bib_content))
+
+
+def attribution(paper):
+    """Department-wide discovery must not confer team authorship."""
+    authors = paper.get("authors", [])
+    if not authors:
+        return "review", "missing_first_affiliation"
+    names = [normalize_name(a["fore"] + " " + a["last"]) for a in authors if not a.get("collective")]
+    team = {normalize_name(n) for n in paper.get("lab_authors", [])}
+    unique = {n for n in team if n and names.count(n) == 1}
+    corr = {normalize_name(n) for n in paper.get("corresponding_authors", "").split(";") if n.strip()}
+    team_corr = unique & corr if paper.get("role_verified") else set()
+    # Correspondence notes may be in a different order from the byline.
+    # Never assign a role based on position, or promote a later co-first.
+    last = authors[-1]
+    last_name = "" if last.get("collective") else normalize_name(last["fore"] + " " + last["last"])
+    if team_corr and (team_corr == corr or last_name in team_corr):
+        return "approved", "team_correspondence"
+
+    student = normalize_name(paper.get("verified_first_author", ""))
+    if not authors[0].get("collective") and (
+            names[0] in unique or (student and names[0] == student and names.count(student) == 1)):
+        return "approved", "team_first_listed"
+    if team_corr:
+        return "review", "mixed_correspondence"
+
+    primary = first_affiliation(paper)
+    if authors[0].get("collective"):
+        return "review", "ambiguous_name" if unique != team else "collective_byline"
+    if unique != team:
+        return "review", "ambiguous_name"
+    if not primary:
+        return "review", "missing_first_affiliation"
+    first = [normalize_name(n) for n in paper.get("first_authors", "").split(";") if n.strip()]
+    if paper.get("role_verified") and team.intersection(first[1:]):
+        return "review", "shared_first_other_institution"
+    if any(a.get("equal_contribution") and normalize_name(a["fore"] + " " + a["last"]) in team
+           for a in authors):
+        return "review", "check_equal_contribution"
+    if paper.get("first_name_candidate"):
+        return "review", "check_first_identity"
+    if (paper.get("pubmed_types", set()) & {"guideline", "practice guideline", "consensus development conference"}
+            or re.search(r"\bguidelines?\b(?![- ]based)|\bconsensus (?:statement|document|recommendation)\b|指南|专家共识",
+                         paper.get("title", ""), re.I)):
+        return "review", "guideline_leadership"
+    if team and not paper.get("role_verified"):
+        return "review", "verify_correspondence"
+    if AGING_LAB.search(primary) and not team:
+        return "review", "check_lab_leadership"
+    if is_lab_affiliation(primary):
+        return "excluded", "no_team_lead"
+    if re.search(r"\b(hospital|university|institute|academy|college|consortium|national cent(?:re|er))\b", primary, re.I):
+        return "excluded", "other_first_affiliation"
+    return "review", "incomplete_first_affiliation"
 
 
 def lab_authors(authors, members):
@@ -522,7 +601,9 @@ def missing_abstract_entries(bib_content):
         year = bib_field(body, "year")
         if not year.isdigit() or int(year) < WEB_MIN_YEAR:
             continue
-        if bib_field(body, "web_show").lower() == "false" or bib_field(body, "retracted").lower() == "true":
+        if (bib_field(body, "web_show").lower() == "false"
+                or bib_field(body, "attribution") in ("excluded", "review")
+                or bib_field(body, "retracted").lower() == "true"):
             continue
         if re.search(r"(?m)^\s*abstract\s*=\s*\{", body):
             continue
@@ -646,7 +727,7 @@ def format_bibtex_entry(paper, key=None):
         lines.append(f"  corresponding_author={{{paper['corresponding_authors']}}},")
     if paper.get("lab_authors"):
         lines.append(f"  lab_authors={{{'; '.join(paper['lab_authors'])}}},")
-    for field in ("role_verified", "lab_collaborators", "equal_contributors"):
+    for field in ("role_verified", "lab_collaborators", "equal_contributors", "verified_first_author"):
         if paper.get(field):
             lines.append(f"  {field}={{{paper[field]}}},")
     lines.append(f"  journal={{{paper['journal']}}},")
@@ -697,6 +778,11 @@ def format_bibtex_entry(paper, key=None):
     lines.append("  language={zh}," if paper.get("language") == "chi" else "  language={en},")
     lines.append(f"  bibtex_show={{true}},")
     lines.append("  author_verified={pubmed_affiliation},")
+    status, reason = attribution(paper)
+    lines.append(f"  attribution={{{status}}},")
+    lines.append(f"  attribution_reason={{{reason}}},")
+    if status != "approved":
+        lines.append("  web_show={false},")
     lines.append("}")
     return "\n".join(lines)
 
@@ -710,7 +796,7 @@ def pubmed_records(bib_content):
     print(f"Existing papers in .bib: {len(existing_pmids)} PMIDs, {len(existing_dois)} DOIs")
 
     # Build PubMed query
-    query = build_pubmed_query(members)
+    query = build_pubmed_query(members + sorted(verified_first_names(bib_content) - set(members)))
     print(f"\nPubMed query: {query}")
 
     # Search PubMed
@@ -737,6 +823,11 @@ def publisher_roles(meta, paper):
     notes = {n.get("id"): normalize_text(" ".join(n.itertext())).lower()
              for n in meta.findall("./author-notes/fn[@id]")}
     for node, author in zip(contributors, paper["authors"]):
+        if author.get("collective"):
+            collab = node.find("collab")
+            if collab is None or normalize_text("".join(collab.itertext())) != normalize_text(author["collective"]):
+                return {}
+            continue
         # Fail closed on missing, abbreviated, reordered or ambiguous names.
         for field, key in (("surname", "last"), ("given-names", "fore")):
             value = normalize_name(node.findtext("name/" + field, ""))
@@ -764,7 +855,7 @@ def publisher_roles(meta, paper):
 
 
 def check_publisher_roles(paper):
-    """Optional role evidence. A missing or unavailable full text never vetoes inclusion."""
+    """Retrieve publication evidence for roles beyond the first listed author."""
     pmcid = paper.get("pmcid", "")
     if not re.fullmatch(r"PMC[0-9]+", pmcid):
         return
@@ -795,10 +886,11 @@ def refresh_team_fields(bib_content, updates, check_pmc):
         year = bib_field(body, "year")
         if (not year.isdigit() or int(year) < WEB_MIN_YEAR
                 or bib_field(body, "web_show").lower() == "false"
+                or bib_field(body, "attribution") in ("excluded", "review")
                 or bib_field(body, "retracted").lower() == "true"):
             return body
         fields = {}
-        if not bib_field(body, "lab_authors"):
+        if paper["lab_authors"] and not bib_field(body, "lab_authors"):
             fields["lab_authors"] = "; ".join(paper["lab_authors"])
         if not doi and paper["doi"]:
             fields["doi"] = paper["doi"]
@@ -828,13 +920,24 @@ def refresh_team_fields(bib_content, updates, check_pmc):
 
 def select_papers(bib_content, records, check_pmc=True):
     members = load_member_names()
+    alumni = verified_first_names(bib_content)
     pmids, dois = load_existing_ids(bib_content)
     additions, updates = [], {}
     for paper in records:
         if not is_publication_output(paper):
             continue
         matched = lab_authors(paper["authors"], members)
-        if not matched:
+        if not paper["authors"]:
+            continue
+        first = paper["authors"][0]
+        person = (first["fore"] + " " + first["last"]).strip()
+        # A student's earlier byline plus a shared departmental address cannot
+        # establish identity on a new article. Preserve article-specific checks.
+        if not first.get("collective") and person in alumni and (
+                matched or is_lab_affiliation(first.get("affiliations", ""))):
+            paper["first_name_candidate"] = True
+        if not (matched or AGING_LAB.search(first_affiliation(paper))
+                or paper.get("verified_first_author") or paper.get("first_name_candidate")):
             continue
         paper["lab_authors"] = matched
         pmid, doi = paper["pmid"], paper["doi"].lower()
@@ -847,11 +950,14 @@ def select_papers(bib_content, records, check_pmc=True):
             continue
         if check_pmc:
             check_publisher_roles(paper)
+        if attribution(paper)[0] == "excluded":
+            print(f"Outside lab scope: PMID {pmid}")
+            continue
         pmids.add(pmid)
         if doi:
             dois.add(doi)
         additions.append(paper)
-    print(f"New papers with lab participation: {len(additions)}")
+    print(f"New publication candidates: {len(additions)}")
     return refresh_team_fields(bib_content, updates, check_pmc), additions
 
 
@@ -883,6 +989,31 @@ def write_summary(new_papers):
     # Write summary for GitHub Actions
     summary_file = REPO_ROOT / "scripts" / "new_papers_summary.md"
     lines = [f"# New Publications Found ({len(new_papers)})\n"]
+    single_role = {
+        "shared_first_other_institution": "共同一作",
+    }
+    review_labels = {"check_first_identity": "核对首位作者身份",
+                     "check_lab_leadership": "重点实验室署名，需核对本组贡献",
+                     "verify_correspondence": "核对通讯作者"}
+    separate, mixed, review = [], [], []
+    for paper in new_papers:
+        status, reason = attribution(paper)
+        if status != "review":
+            continue
+        pmid = paper["pmid"]
+        if reason == "mixed_correspondence":
+            last = paper["authors"][-1]
+            last_name = last.get("collective") or (last["fore"] + " " + last["last"]).strip()
+            mixed.append(f"- [{pmid}](https://pubmed.ncbi.nlm.nih.gov/{pmid}/) {paper['title']} "
+                         f"— 一作及共一 {paper['first_authors']}，通讯 {paper['corresponding_authors']}，"
+                         f"末位 {last_name}")
+            continue
+        section = separate if reason in single_role else review
+        section.append(f"- [{pmid}](https://pubmed.ncbi.nlm.nih.gov/{pmid}/) "
+                       f"{paper['title']} — {single_role.get(reason, review_labels.get(reason, reason))}")
+    for heading, section in (("组内外共同通讯，逐篇确认后展示", mixed),
+                             ("仅后列共同一作，单列不展示", separate), ("其他待核查项，暂不公开", review)):
+        lines.extend([f"## {heading} · {len(section)}", *section, ""])
     for paper in new_papers:
         m = paper.get("_metrics", {})
         c = paper.get("_classification", {})
@@ -898,6 +1029,10 @@ def write_summary(new_papers):
         if c.get("basic"): class_bits.append("basic")
 
         lines.append(f"## {paper['title']}\n")
+        status, reason = attribution(paper)
+        lines.append(f"- **Attribution**: {status} ({reason})")
+        primary = re.sub(r"\S+@\S+", "", first_affiliation(paper)).strip()
+        lines.append(f"- **First affiliation**: {primary or 'Unverified'}")
         lines.append(f"- **Journal**: {paper['journal']}" + (
             f" — {' · '.join(metrics_bits)}" if metrics_bits else " — *metrics not found*"))
         lines.append(f"- **Year**: {paper['year']}")

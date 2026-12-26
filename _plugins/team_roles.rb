@@ -6,12 +6,14 @@ module TeamRoles
     roster = members.map { |member| member["name_en"] }
     team = names.call("lab_authors") & roster
     first = names.call("first_author")
+    # A checked first-listed student need not have a public People profile.
+    verified_first = entry["verified_first_author"].to_s.strip
+    team |= [verified_first] if !verified_first.empty? && first.first == verified_first
     corr = names.call("corresponding_author")
     # Older auto imports assumed the final author always handled correspondence.
     evidence = !entry["role_verified"].to_s.empty?
     corr = [] unless evidence
     first = first.take(1) unless evidence
-    team |= (first + corr) & roster if team.empty? && evidence
     equal = evidence ? names.call("equal_contributors") & team : []
     ordinary = evidence ? names.call("lab_collaborators") & team : []
     {

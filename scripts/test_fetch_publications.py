@@ -20,6 +20,7 @@ class PublicationSearchTests(unittest.TestCase):
         query = subject.build_pubmed_query(["Ji Li", "Yiya Zhang"])
         self.assertIn('"Li Ji"[Author] OR "Zhang Yiya"[Author]', query)
         self.assertIn('"Central South University"[Affiliation]', query)
+        self.assertIn('OR ("Xiangya Hospital"[Affiliation] AND dermatology[Affiliation])', query)
         self.assertIn("2020:3000[Date - Publication]", query)
         with self.assertRaises(ValueError):
             subject.build_pubmed_query([])
@@ -88,7 +89,80 @@ class AuthorEligibilityTests(unittest.TestCase):
         lab = self.author(affiliation="Hunan Key Laboratory of Aging Biology")
         self.assertTrue(subject.lab_authors([lab], ["Ji Li"]))
 
-    def test_last_position_qualifies_for_inclusion(self):
+    def candidate(self, primary, second="", lead="Ji", proof=""):
+        authors = [self.author(lead, affiliation=primary)]
+        if second:
+            authors.append(self.author(first=False, affiliation=second))
+        return dict(authors=authors, lab_authors=subject.lab_authors(authors, ["Ji Li"]),
+                    corresponding_authors="Ji Li", role_verified=proof)
+
+    def test_primary_affiliation_is_independent_of_first_author_membership(self):
+        lab = "Hunan Key Laboratory of Aging Biology"
+        for primary in ("Department of Neurology, Xiangya Hospital", "Shenzhen University",
+                        "Department of Dermatology, Second Xiangya Hospital"):
+            for separator in ("; ", "\n"):
+                paper = self.candidate(primary + separator + lab)
+                self.assertEqual(subject.first_affiliation(paper), primary.lower())
+                self.assertEqual(subject.attribution(paper), ("approved", "team_first_listed"))
+                unrelated = self.candidate(primary + separator + lab, lead="Unknown")
+                self.assertEqual(subject.attribution(unrelated)[0], "excluded")
+
+    def test_department_is_only_a_discovery_signal(self):
+        dept = "Department of Dermatology, Xiangya Hospital"
+        for address in [dept, "Department of Dermatology; Hunan Engineering Research Center of Skin Health and Disease; "
+                        "Hunan Key Laboratory of Skin Cancer and Psoriasis, Xiangya Hospital, Central South University"]:
+            paper = self.candidate(address, lead="Other")
+            self.assertEqual(subject.attribution(paper), ("excluded", "no_team_lead"))
+        p = self.candidate(dept, dept, "Other", "publisher_pdf")
+        p.update(corresponding_authors="Other Li", lab_collaborators="Ji Li")
+        self.assertEqual(subject.attribution(p), ("excluded", "no_team_lead"))
+        p.update(corresponding_authors="Other Li; Ji Li", lab_collaborators="")
+        self.assertEqual(subject.attribution(p), ("approved", "team_correspondence"))
+        self.assertEqual(subject.attribution(self.candidate(dept)), ("approved", "team_first_listed"))
+
+    def test_lab_address_without_role_is_checked_separately(self):
+        self.assertTrue(subject.is_lab_affiliation("Key Laboratory of the Biology of Aging of Hunan Province"))
+        p = self.candidate("Dermatology, Xiangya Hospital, Hunan Key Laboratory of Aging Biology", lead="Other")
+        self.assertEqual(subject.attribution(p), ("review", "check_lab_leadership"))
+
+    def test_verified_correspondence_suffices_even_with_missing_or_foreign_first_unit(self):
+        for primary in ["", "Other University"]:
+            p = self.candidate(primary, "Dermatology, Xiangya Hospital", "Other")
+            self.assertEqual(subject.attribution(p)[0], "review")
+            p.update(role_verified="publisher_pdf", corresponding_authors="Someone Else; Ji Li")
+            self.assertEqual(subject.attribution(p), ("approved", "team_correspondence"))
+            p.update(corresponding_authors="", equal_contributors="Other Li; Ji Li")
+            self.assertNotEqual(subject.attribution(p)[0], "approved")
+
+    def test_duplicate_name_needs_review_even_with_lab_address(self):
+        lab = "Hunan Key Laboratory of Aging Biology"
+        p = self.candidate(lab, lab)
+        self.assertEqual(subject.attribution(p), ("review", "ambiguous_name"))
+        p["authors"][0]["affiliations"] = "Other University"
+        self.assertEqual(subject.attribution(p), ("review", "ambiguous_name"))
+        p["authors"][0]["collective"] = "Consortium"
+        self.assertEqual(subject.attribution(p)[0], "review")
+
+    def test_mixed_correspondence_uses_byline_not_contact_order(self):
+        p = self.candidate("Other University", "Dermatology, Xiangya Hospital", "Other", "pmc_xml")
+        p["authors"].append(self.author("External", False, "Other University"))
+        for contacts in ["Ji Li; External Li", "External Li; Ji Li"]:
+            p["corresponding_authors"] = contacts
+            self.assertEqual(subject.attribution(p), ("review", "mixed_correspondence"))
+        p["authors"][1:] = reversed(p["authors"][1:])
+        self.assertEqual(subject.attribution(p), ("approved", "team_correspondence"))
+        p["role_verified"] = ""
+        self.assertEqual(subject.attribution(p), ("review", "verify_correspondence"))
+
+    def test_independent_first_or_all_team_contacts_do_not_require_last_position(self):
+        p = self.candidate("Other University", "Dermatology, Xiangya Hospital", "Other", "pmc_xml")
+        p["authors"] += [self.author("Second", False), self.author("External", False, "Other University")]
+        p.update(lab_authors=["Ji Li", "Second Li"], corresponding_authors="Second Li; Ji Li")
+        self.assertEqual(subject.attribution(p), ("approved", "team_correspondence"))
+        p.update(corresponding_authors="Ji Li; External Li", verified_first_author="Other Li")
+        self.assertEqual(subject.attribution(p), ("approved", "team_first_listed"))
+
+    def test_last_position_is_a_candidate(self):
         self.assertEqual(subject.lab_authors([self.author(first=False)], ["Ji Li"]), ["Ji Li"])
 
     def test_pubmed_extraction_does_not_invent_corresponding_author(self):
@@ -255,7 +329,38 @@ class PublicationRefreshTests(unittest.TestCase):
           <PubmedData><ArticleIdList><ArticleId IdType="doi">{doi}</ArticleId></ArticleIdList></PubmedData>
         </PubmedArticle>"""
 
-    def test_middle_and_last_members_all_included_without_inventing_roles(self):
+    def test_outside_roster_discovery_and_student_matching(self):
+        paper = subject.extract_paper_data(ET.fromstring(self.record()))
+        first = paper["authors"][0]
+        first.update(fore="Example", last="Student")
+        paper.update(first_authors="Example Student", author_str="Student, Example")
+        with patch.object(subject, "check_publisher_roles") as lookup:
+            self.assertEqual(subject.select_papers("", [paper]), ("", []))
+            lookup.assert_not_called()
+        old = "@article{example,\n  verified_first_author={Example Student},\n}"
+        first["affiliations"] = "Other University"
+        self.assertEqual(subject.select_papers(old, [dict(paper)], False), (old, []))
+        first["affiliations"] += "\nDermatology, Xiangya Hospital"
+        _, additions = subject.select_papers(old, [paper], False)
+        self.assertEqual(subject.attribution(additions[0]), ("review", "check_first_identity"))
+        self.assertNotIn("verified_first_author", additions[0])
+        self.assertIn("web_show={false}", subject.append_new_papers("", additions))
+        additions[0]["verified_first_author"] = "Example Student"
+        self.assertEqual(subject.attribution(additions[0]), ("approved", "team_first_listed"))
+        self.assertIn("verified_first_author={Example Student}", subject.append_new_papers("", additions))
+
+    def test_ambiguous_first_name_never_implies_a_role(self):
+        old = "@article{example,\n  verified_first_author={Yaling Wang},\n}"
+        for aff, decision in [("Other University\nDermatology, Xiangya Hospital", ("review", "check_first_identity")),
+                              ("Dermatology, Xiangya Hospital", ("review", "check_first_identity"))]:
+            paper = subject.extract_paper_data(ET.fromstring(self.record()))
+            paper["authors"][0].update(fore="Yaling", last="Wang", affiliations=aff)
+            paper.update(first_authors="Yaling Wang", author_str="Wang, Yaling")
+            _, additions = subject.select_papers(old, [paper], False)
+            self.assertEqual(subject.attribution(additions[0]), decision)
+            self.assertNotIn("verified_first_author", additions[0])
+
+    def test_middle_and_last_members_held_for_review_without_inventing_roles(self):
         record = ET.fromstring(self.record(doi=""))
         byline = record.find(".//AuthorList")
         byline.insert(0, ET.fromstring("<Author><ForeName>He</ForeName><LastName>Zhao</LastName></Author>"))
@@ -267,12 +372,151 @@ class PublicationRefreshTests(unittest.TestCase):
             _, additions = subject.select_papers("", [paper])
             self.assertEqual(additions[0]["lab_authors"], ["Ji Li", "Ben Wang"])
             bib = subject.append_new_papers("", additions)
+            self.assertIn("attribution={review}", bib)
+            self.assertIn("web_show={false}", bib)
             self.assertIn("first_author={He Zhao}", bib)
             self.assertIn("lab_authors={Ji Li; Ben Wang}", bib)
             self.assertNotIn("corresponding_author=", bib)
             self.assertNotIn("lab_collaborators=", bib)
             self.assertNotIn("doi=", bib)
             self.assertEqual(subject.select_papers(bib, [paper]), (bib, []))
+
+    def test_team_first_is_public_even_with_foreign_primary(self):
+        paper = subject.extract_paper_data(ET.fromstring(self.record()))
+        paper["authors"][0]["affiliations"] = "Other University; Hunan Key Laboratory of Aging Biology"
+        _, separate = subject.select_papers("", [paper])
+        self.assertIn("attribution_reason={team_first_listed}", subject.append_new_papers("", separate))
+        paper["authors"][0]["affiliations"] = "Dermatology, Xiangya Hospital; Hunan Key Laboratory of Aging Biology"
+        _, additions = subject.select_papers("", [paper])
+        bib = subject.append_new_papers("", additions)
+        self.assertIn("attribution={approved}", bib)
+        self.assertNotIn("web_show={false}", bib)
+        self.assertEqual(subject.select_papers(bib, [paper]), (bib, []))
+
+    def test_unverified_equal_contribution_is_separate_from_confirmed_single_role(self):
+        record = ET.fromstring(self.record())
+        byline = record.find(".//AuthorList")
+        byline[0].set("EqualContrib", "Y")
+        byline.insert(0, ET.fromstring("""<Author><ForeName>Other</ForeName><LastName>Chen</LastName>
+            <AffiliationInfo><Affiliation>Other University</Affiliation></AffiliationInfo></Author>"""))
+        paper = subject.extract_paper_data(record)
+        _, additions = subject.select_papers("", [paper], check_pmc=False)
+        self.assertEqual(subject.attribution(additions[0]), ("review", "check_equal_contribution"))
+        single = dict(paper, pmid="2", first_authors="Other Chen; Ji Li", role_verified="pmc_xml")
+        with TemporaryDirectory() as tmp, patch.object(subject, "REPO_ROOT", Path(tmp)):
+            path = Path(tmp) / "scripts"
+            path.mkdir()
+            self.write_summary([paper, single])
+            text = (path / "new_papers_summary.md").read_text()
+        self.assertIn("仅后列共同一作，单列不展示 · 1", text)
+        self.assertIn("其他待核查项，暂不公开 · 1", text)
+        self.assertLess(text.index("[2]"), text.index("[1]"))
+
+    def test_shared_first_checked_before_excluding_other_institution(self):
+        paper = subject.extract_paper_data(ET.fromstring(self.record()))
+        paper["authors"] = [paper["authors"][2], paper["authors"][0]]
+        paper["authors"][0]["affiliations"] = "Other University"
+        paper.update(first_authors="Ming Wu", author_str="Wu, M. and Li, J.")
+        def verify(item):
+            item.update(role_verified="pmc_xml", first_authors="Ming Wu; Ji Li")
+        with patch.object(subject, "check_publisher_roles", side_effect=verify):
+            _, additions = subject.select_papers("", [paper])
+        self.assertEqual(subject.attribution(additions[0]), ("review", "shared_first_other_institution"))
+        self.assertIn("web_show={false}", subject.append_new_papers("", additions))
+
+    def test_only_later_cofirst_needs_additional_evidence(self):
+        dept = "Dermatology, Xiangya Hospital"
+        paper = dict(authors=[
+            dict(fore="Bei", last="Xie", affiliations="Other University"),
+            dict(fore="Mengting", last="Chen", affiliations=dept),
+            dict(fore="Ji", last="Li", affiliations=dept)],
+            first_authors="Bei Xie; Mengting Chen", corresponding_authors="Ji Li")
+        def decide():
+            paper["lab_authors"] = subject.lab_authors(paper["authors"], ["Mengting Chen", "Ji Li"])
+            return subject.attribution(paper)
+        self.assertEqual(decide(), ("review", "verify_correspondence"))
+        paper["role_verified"] = "pmc_xml"
+        self.assertEqual(decide(), ("approved", "team_correspondence"))
+        paper["authors"][1]["affiliations"] = "Elsewhere"
+        self.assertEqual(decide(), ("approved", "team_correspondence"))
+        paper["authors"][1]["affiliations"] = dept
+        paper["authors"][2]["affiliations"] = "Elsewhere"
+        self.assertEqual(decide(), ("review", "shared_first_other_institution"))
+        paper["authors"][2]["affiliations"] = dept
+        paper["first_authors"] = "Mengting Chen; Bei Xie"
+        self.assertEqual(decide(), ("approved", "team_correspondence"))
+        paper["first_authors"] = "Bei Xie; Mengting Chen"
+        paper["authors"].insert(0, {"collective": "Aging Biomarker Consortium", "fore": "", "last": ""})
+        self.assertEqual(decide(), ("approved", "team_correspondence"))
+        paper["authors"].append(paper["authors"][-1])
+        self.assertEqual(decide(), ("review", "ambiguous_name"))
+
+    def test_joint_roles_outside_first_and_last_are_held_for_manual_selection(self):
+        p = subject.extract_paper_data(ET.fromstring(self.record()))
+        p["authors"].insert(0, dict(fore="Bei", last="Xie", affiliations="Other University"))
+        p.update(lab_authors=["Ji Li"], first_authors="Bei Xie; Ji Li",
+                 corresponding_authors="Ji Li; Ming Wu", role_verified="pmc_xml")
+        self.assertEqual(subject.attribution(p), ("review", "mixed_correspondence"))
+        self.assertIn("web_show={false}", subject.append_new_papers("", [p]))
+        with TemporaryDirectory() as tmp, patch.object(subject, "REPO_ROOT", Path(tmp)):
+            path = Path(tmp) / "scripts"
+            path.mkdir()
+            self.write_summary([p])
+            report = (path / "new_papers_summary.md").read_text()
+        self.assertIn("组内外共同通讯，逐篇确认后展示 · 1", report)
+        self.assertIn("末位 Ming Wu", report)
+        self.assertIn("仅后列共同一作，单列不展示 · 0", report)
+
+    def test_manual_exclusion_survives_pmid_or_doi_refresh(self):
+        p = subject.extract_paper_data(ET.fromstring(self.record()))
+        for field in ["pmid={1}", "doi={10.1000/example}"]:
+            bib = ("@article{reviewed,\n  year={2026},\n  " + field + ",\n"
+                   "  attribution={excluded},\n  attribution_reason={manual_exclusion},\n"
+                   "  web_show={false},\n}")
+            with patch.object(subject, "check_publisher_roles") as lookup:
+                self.assertEqual(subject.select_papers(bib, [dict(p)]), (bib, []))
+                lookup.assert_not_called()
+
+    def test_guideline_and_collective_are_reviewed_and_preserve_manual_decisions(self):
+        paper = subject.extract_paper_data(ET.fromstring(self.record()))
+        paper["title"] = "Chinese Guidelines for the Diagnosis and Treatment of Rosacea"
+        paper["authors"][0]["affiliations"] = "Other University"
+        paper["authors"][2]["affiliations"] = "Dermatology, Xiangya Hospital"
+        with patch.object(subject, "load_member_names", return_value=["Ming Wu"]):
+            _, additions = subject.select_papers("", [paper])
+            self.assertEqual(subject.attribution(additions[0]), ("review", "guideline_leadership"))
+            paper["authors"].insert(0, paper["authors"].pop(1))
+            self.assertEqual(subject.attribution(paper), ("review", "collective_byline"))
+            bib = """@article{group,
+  attribution={approved},
+  attribution_reason={team_led_guideline},
+  year={2026},
+  pmid={1},
+  doi={10.1000/example},
+  lab_authors={Ming Wu},
+  corresponding_author={Ming Wu},
+  role_verified={publisher_byline},
+}"""
+            self.assertEqual(subject.select_papers(bib, [paper]), (bib, []))
+
+    def test_collective_precedes_shared_first_authors(self):
+        paper = {"pmid": "456", "authors": [
+            {"collective": "Aging Biomarker Consortium"},
+            {"fore": "Hainan", "last": "Bao"}, {"fore": "Mengting", "last": "Chen"},
+            {"fore": "Ji", "last": "Li"}]}
+        meta = ET.fromstring("""<article-meta><article-id pub-id-type="pmid">456</article-id>
+          <contrib-group>
+            <contrib contrib-type="author"><collab>Aging Biomarker Consortium</collab></contrib>
+            <contrib contrib-type="author"><name><surname>Bao</surname><given-names>Hainan</given-names></name><xref rid="eq"/></contrib>
+            <contrib contrib-type="author"><name><surname>Chen</surname><given-names>Mengting</given-names></name><xref rid="eq"/></contrib>
+            <contrib contrib-type="author" corresp="yes"><name><surname>Li</surname><given-names>Ji</given-names></name></contrib>
+          </contrib-group>
+          <author-notes><fn id="eq"><p>Contributed equally to this work.</p></fn></author-notes>
+        </article-meta>""")
+        self.assertEqual(subject.publisher_roles(meta, paper), {
+            "first_authors": "Hainan Bao; Mengting Chen", "corresponding_authors": "Ji Li"})
+        meta.find(".//collab").text = "Other Consortium"
+        self.assertEqual(subject.publisher_roles(meta, paper), {})
 
     def test_publisher_links_co_first_and_multiple_corresponding_authors(self):
         paper = {"pmid": "123", "authors": [
@@ -355,6 +599,7 @@ class PublicationRefreshTests(unittest.TestCase):
                     subject.pubmed_fetch(["1", "2"])
 
     def setUp(self):
+        self.write_summary = subject.write_summary
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "papers.bib"

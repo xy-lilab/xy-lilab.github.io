@@ -13,7 +13,7 @@ hide_publication_thumbnails: true
     <p>以下为实验室各研究方向的代表性成果。</p>
   </div>
   <div class="v2-pub-featured">
-    {% bibliography --group_by none --query @*[year>=2020,web_show!=false,retracted!=true,selected=true] %}
+    {% bibliography --group_by none --query @*[year>=2020,attribution=approved,web_show!=false,retracted!=true,selected=true] %}
   </div>
 </div>
 

@@ -1,12 +1,14 @@
 # 中文 UI 字符串
 nav:
   home: 首页
-  projects: 研究方向
+  research: 研究方向
   publications: 论文发表
   people: 团队成员
   clinical: 临床研究
-  news: 新闻动态
-  careers: 招聘信息
+  join: 加入我们
+  contact: 联系我们
+  toggle: 展开或收起导航
+  back_to_top: 返回顶部
 
 hero:
   subtitle: "中南大学湘雅医院 · 皮肤科"

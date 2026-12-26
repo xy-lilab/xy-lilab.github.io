@@ -1,13 +1,13 @@
 {% assign asset_version = site.time | date: '%s' %}
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>{% if page.title %}{{ page.title }} | {% endif %}{{ site.title }}</title>
-<meta name="description" content="{{ page.description | default: site.description | strip_html | truncatewords: 50 }}" />
+<title>{% if page.title %}{{ page.title | escape }} | {% endif %}{{ site.title }}</title>
+<meta name="description" content="{{ page.description | default: site.description | strip_html | truncatewords: 50 | escape }}" />
 <link rel="canonical" href="{{ page.url | replace:'index.html','' | absolute_url }}">
 {% if page.url == '/' or page.url == '/zh/' %}{% assign og_title = site.title %}{% else %}{% assign og_title = page.title | default: site.title %}{% endif %}
 <!-- Open Graph -->
-<meta property="og:title" content="{{ og_title }}">
-<meta property="og:description" content="{{ page.description | default: site.description | strip_html | truncatewords: 50 }}">
+<meta property="og:title" content="{{ og_title | escape }}">
+<meta property="og:description" content="{{ page.description | default: site.description | strip_html | truncatewords: 50 | escape }}">
 <meta property="og:type" content="website">
 <meta property="og:url" content="{{ page.url | absolute_url }}">
 <meta property="og:site_name" content="{{ site.title }}">
@@ -15,8 +15,8 @@
 <!-- Twitter Card -->
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="{{ '/assets/img/og-screenshot.png' | absolute_url }}">
-<meta name="twitter:title" content="{{ og_title }}">
-<meta name="twitter:description" content="{{ page.description | default: site.description | strip_html | truncatewords: 50 }}">
+<meta name="twitter:title" content="{{ og_title | escape }}">
+<meta name="twitter:description" content="{{ page.description | default: site.description | strip_html | truncatewords: 50 | escape }}">
 <!-- JSON-LD Structured Data -->
 <script type="application/ld+json">
 {

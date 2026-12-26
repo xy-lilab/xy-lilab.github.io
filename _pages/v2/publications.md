@@ -12,7 +12,7 @@ hide_publication_thumbnails: true
     <p>Key publications that define the lab's current research directions.</p>
   </div>
   <div class="v2-pub-featured">
-    {% bibliography --group_by none --query @*[year>=2020,web_show!=false,retracted!=true,selected=true] %}
+    {% bibliography --group_by none --query @*[year>=2020,attribution=approved,web_show!=false,retracted!=true,selected=true] %}
   </div>
 </div>
 
