@@ -104,8 +104,12 @@ def classify(title, abstract=""):
 
 # Ordered by specificity — first match wins.
 TYPE_PATTERNS = [
-    ("guideline", [r"\bguidelin[es]", r"consensus (statement|document|recommendation)"]),
-    ("correction", [r"^correction(?: to|:)", r"\berratum\b", r"\bcorrigendum\b", r"\bauthor correction"]),
+    ("correction", [
+        r"^\[?(?:(?:author|publisher) )?correction(?: to|:)",
+        r"\berratum\b", r"\bcorrigendum\b",
+        r"^\[?(?:retracted|retraction)(?: notice)?(?: of|:)",
+    ]),
+    ("guideline", [r"\bguidelines?\b", r"consensus (statement|document|recommendation)"]),
     ("editorial", [r"^editorial(?:[:\s]|$)", r"commentary on\b"]),
     ("letter", [r"^response to", r"^reply to", r"^letter to the editor", r"^correspondence"]),
     ("case_report", [r"\bcase report\b", r"\bcase series\b"]),

@@ -590,26 +590,6 @@ body.v2-body {
 }
 .v2-page__content .publications ol li:last-child { margin-bottom: 0; }
 
-/* Featured publications — 2-column card grid (grid applied below with !important) */
-
-/* Search box */
-.v2-page__content input[type="search"],
-.v2-page__content input[type="text"] {
-  width: 100%;
-  padding: 0.55rem 0.8rem;
-  font-size: 0.85rem;
-  border: 1px solid var(--v2-line);
-  border-radius: var(--v2-radius);
-  background: var(--v2-surface);
-  color: var(--v2-ink);
-  margin-bottom: 1rem;
-  font-family: var(--v2-font-sans);
-}
-.v2-page__content input:focus {
-  outline: none;
-  border-color: var(--v2-accent);
-}
-
 /* ── Bibliography entries ── */
 
 /* Reset bib h2 title — no border, no big margin */
@@ -699,6 +679,21 @@ body.v2-body {
   margin-bottom: 0.1rem;
 }
 
+.bib-roles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.1rem 1rem;
+  margin-block: 0.25rem;
+  font: 0.85rem/1.55 var(--v2-font-sans);
+  color: var(--v2-body);
+  text-align: left;
+}
+.bib-roles b {
+  color: var(--v2-accent);
+  margin-inline-end: 0.25rem;
+}
+.bib-roles [data-role="pending"] b { color: var(--v2-muted); }
+
 .v2-page__content .bib-meta,
 .v2-pub-featured .bib-meta {
   font-size: 0.88rem;
@@ -751,10 +746,6 @@ body.v2-body {
 .v2-pub-featured .bibliography {
   display: contents !important;
 }
-.v2-pub-featured .bibliography > li:not(.bib-entry),
-.v2-pub-featured .bibliography > a.details {
-  display: none !important;
-}
 @media (max-width: 640px) {
   .v2-pub-featured { grid-template-columns: 1fr !important; }
 }
@@ -778,15 +769,6 @@ body.v2-body {
     border-color: var(--v2-accent) !important;
     box-shadow: 0 2px 8px rgba(0,0,0,0.05);
   }
-}
-/* Hide non-entry items (empty anchors, spacers) */
-.v2-page__content .bibliography > li:not(.bib-entry) {
-  display: none;
-}
-/* Hide the details anchor that adds blank space */
-.v2-page__content .bibliography > li.bib-entry > a.details,
-.v2-pub-featured .bibliography > li.bib-entry > a.details {
-  display: none;
 }
 /* Year group headings from Jekyll Scholar — must be clearly bigger than bib titles */
 .v2-page__content .publications > h2,
@@ -815,15 +797,12 @@ body.v2-body {
   .bib-filters__select:hover {
     border-color: var(--v2-accent);
   }
-  .bib-filters__search input:hover {
+  .bib-filters__search:hover {
     border-color: var(--v2-accent);
   }
 }
 .bib-filters__search {
   margin-bottom: 0.6rem;
-}
-.bib-filters__search input,
-.v2-page__content .bib-filters__search input {
   width: 100%;
   padding: 0.6rem 0.9rem;
   font-size: 0.9rem;
@@ -833,20 +812,20 @@ body.v2-body {
   font-family: var(--v2-font-sans);
   color: var(--v2-ink);
 }
-.bib-filters__search input:focus,
-.v2-page__content .bib-filters__search input:focus {
-  outline: none;
-  border-color: var(--v2-accent);
-}
 .bib-filters__row {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.5rem;
-  flex-wrap: wrap;
+}
+@media (max-width: 940px) {
+  .bib-filters__row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 510px) {
+  .bib-filters__row { grid-template-columns: 1fr; }
 }
 .bib-filters__field {
   position: relative;
-  flex: 1;
-  min-width: 140px;
+  min-width: 0;
   color: var(--v2-body);
 }
 .bib-filters__field::after {
@@ -877,9 +856,14 @@ body.v2-body {
   color: var(--v2-body);
   cursor: pointer;
 }
+.bib-filters__search:focus,
 .bib-filters__select:focus {
-  outline: none;
+  outline: 2px solid var(--v2-accent);
+  outline-offset: 1px;
   border-color: var(--v2-accent);
+}
+@media (max-width: 640px) {
+  .bib-filters__select, .bib-filters__search { font-size: 1rem; }
 }
 @media (forced-colors: active) {
   .bib-filters__select {
@@ -896,15 +880,9 @@ body.v2-body {
 }
 
 
-/* Active nav indicator */
-.v2-topbar__nav a.is-active {
-  color: #fff;
-  background: rgba(255,255,255,0.12);
-}
-
 /* ── CJK Typography for interior pages ── */
 /* Chinese font hierarchy:
-   Serif (Noto Serif SC)  → page titles, section headings, group titles — matches Playfair Display role
+   Serif (Noto Serif SC)  → page titles, section headings, group titles — matches Merriweather role
    Sans  (Noto Sans SC)   → body text, member names, meta — matches Source Sans 3 role */
 :lang(zh) .v2-page__content {
   text-align: justify;

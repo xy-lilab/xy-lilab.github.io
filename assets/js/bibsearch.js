@@ -1,114 +1,83 @@
-const initBibSearch = () => {
-  const input = document.getElementById("bibsearch");
-  if (!input) return;
+const input = document.getElementById("bibsearch");
+const container = input?.closest(".v2-section")?.querySelector(".publications");
 
-  const filterCategory = document.getElementById("bibfilter-category");
-  const filterSubcategory = document.getElementById("bibfilter-subcategory");
-  const filterType = document.getElementById("bibfilter-type");
-  const filterNature = document.getElementById("bibfilter-nature");
-  const statusEl = document.getElementById("bibfilter-status");
+if (container) {
+  const category = document.getElementById("bibfilter-category");
+  const subtype = document.getElementById("bibfilter-subcategory");
+  const type = document.getElementById("bibfilter-type");
+  const nature = document.getElementById("bibfilter-nature");
+  const status = document.getElementById("bibfilter-status");
+  const normalize = text => text.toLowerCase().replace(/\s+/g, " ").trim();
 
-  // Only target the .publications container that is a sibling of the filter UI
-  const filterParent = input.closest(".v2-section") || input.closest(".v2-page__content") || input.closest(".v3-publication-surface") || input.closest(".v3-surface") || document.body;
-  const groups = Array.from(filterParent.querySelectorAll(".publications ol.bibliography"));
-  if (!groups.length) return;
+  // Index only the adjacent list, excluding the featured section, hidden
+  // citation counts and translated action labels.
+  const groups = Array.from(container.querySelectorAll("ol.bibliography"), list => {
+    const heading = list.previousElementSibling;
+    const items = Array.from(list.querySelectorAll(":scope > li.bib-entry"), node => {
+      const row = node.querySelector(".bib-row");
+      const text = Array.from(row.querySelectorAll(".bib-title a, .bib-authors, .bib-meta"),
+        el => el.textContent).join(" ");
+      return { node, data: row.dataset, text: normalize(text) };
+    });
+    return { list, items, heading: heading?.matches("h2.bibliography") ? heading : null };
+  });
+  const records = groups.flatMap(group => group.items.map(item => item.data));
+  const subtypes = Array.from(subtype.options);
 
-  const cache = groups.map((group) => {
-    const heading = group.previousElementSibling?.matches("h2.bibliography")
-      ? group.previousElementSibling
-      : null;
-    const items = Array.from(group.querySelectorAll(":scope > li.bib-entry")).map((item) => ({
-      node: item,
-      text: item.textContent.toLowerCase(),
-      category: (item.dataset.category || "").toLowerCase(),
-      subcategory: (item.dataset.subcategory || "").toLowerCase(),
-      type: (item.dataset.type || "").toLowerCase(),
-      clinical: item.dataset.clinical === "true",
-      basic: item.dataset.basic === "true",
-    }));
-    return { heading, group, items };
+  // Reuse the original native options. Some native pickers ignore option.hidden.
+  function updateSubtypes() {
+    const selected = subtype.value;
+    const allowed = new Set(records.filter(row => !category.value || row.category === category.value)
+      .map(row => row.subcategory));
+    subtype.replaceChildren(...subtypes.filter(option => !option.value || allowed.has(option.value)));
+    subtype.value = allowed.has(selected) ? selected : "";
+  }
+
+  function render() {
+    const query = normalize(input.value);
+    let visible = 0;
+    for (const { list, items, heading } of groups) {
+      const before = visible;
+      for (const { node, data, text } of items) {
+        node.hidden = !(text.includes(query)
+          && (!category.value || data.category === category.value)
+          && (!subtype.value || data.subcategory === subtype.value)
+          && (!type.value || data.type === type.value)
+          && (!nature.value || data[nature.value] === "true"));
+        if (!node.hidden) visible++;
+      }
+      list.hidden = visible === before;
+      if (heading) heading.hidden = list.hidden;
+    }
+    const filtered = query || category.value || subtype.value || type.value || nature.value;
+    status.textContent = filtered
+      ? status.dataset.template.replace("{visible}", visible).replace("{total}", records.length)
+      : "";
+  }
+
+  for (const option of Array.from(type.options)) {
+    if (option.value && !records.some(row => row.type === option.value)) option.remove();
+  }
+  // History navigation may reload the document instead of restoring it from cache.
+  const fields = [input, category, subtype, type, nature];
+  container.addEventListener("click", event => {
+    if (event.target.closest(".bib-title a, .bib-link")) {
+      const filters = Object.fromEntries(fields.map(field => [field.id, field.value]));
+      history.replaceState({ ...history.state, bibFilters: filters }, "");
+    }
   });
 
-  const totalCount = cache.reduce((sum, g) => sum + g.items.length, 0);
-
-  const render = () => {
-    const query = input.value.trim().toLowerCase();
-    const cat = filterCategory ? filterCategory.value.toLowerCase() : "";
-    const subcat = filterSubcategory ? filterSubcategory.value.toLowerCase() : "";
-    const type = filterType ? filterType.value.toLowerCase() : "";
-    const nature = filterNature ? filterNature.value.toLowerCase() : "";
-
-    let visibleTotal = 0;
-
-    cache.forEach(({ heading, group, items }) => {
-      let visibleCount = 0;
-
-      items.forEach(({ node, text, category, subcategory, type: itemType, clinical, basic }) => {
-        let visible = true;
-
-        if (query && !text.includes(query)) visible = false;
-        if (cat && category !== cat) visible = false;
-        if (subcat && subcategory !== subcat) visible = false;
-        if (type && itemType !== type) visible = false;
-        if (nature === "basic" && !basic) visible = false;
-        if (nature === "clinical" && !clinical) visible = false;
-
-        node.hidden = !visible;
-        if (visible) visibleCount += 1;
-      });
-
-      visibleTotal += visibleCount;
-      const hasVisible = visibleCount > 0;
-      group.hidden = !hasVisible;
-      if (heading) heading.hidden = !hasVisible;
-    });
-
-    if (statusEl) {
-      const hasFilter = query || cat || subcat || type || nature;
-      statusEl.textContent = hasFilter
-        ? `${visibleTotal} of ${totalCount} publications`
-        : "";
-    }
-  };
-
-  // Update subcategory options based on category selection
-  const updateSubcategoryOptions = () => {
-    if (!filterSubcategory || !filterCategory) return;
-    const cat = filterCategory.value.toLowerCase();
-    const subcatMap = {
-      pilosebaceous: ["rosacea", "hair_disorders", "acne"],
-      aging: ["skin_aging", "systemic_aging", "wound_healing"],
-      other_dermatology: ["psoriasis", "skin_cancer", "atopic_dermatitis", "vitiligo", "other"],
-    };
-
-    const options = filterSubcategory.querySelectorAll("option");
-    options.forEach((opt) => {
-      if (!opt.value) return; // keep "All" option
-      if (!cat) {
-        opt.hidden = false;
-      } else {
-        const allowed = subcatMap[cat] || [];
-        opt.hidden = !allowed.includes(opt.value);
-      }
-    });
-
-    // Reset subcategory if current selection is hidden
-    const selected = filterSubcategory.querySelector("option:checked");
-    if (selected && selected.hidden) {
-      filterSubcategory.value = "";
-    }
-  };
-
   input.addEventListener("input", render);
-  if (filterCategory) {
-    filterCategory.addEventListener("change", () => { updateSubcategoryOptions(); render(); });
-  }
-  if (filterSubcategory) filterSubcategory.addEventListener("change", render);
-  if (filterType) filterType.addEventListener("change", render);
-  if (filterNature) filterNature.addEventListener("change", render);
-
-  updateSubcategoryOptions();
+  category.addEventListener("change", updateSubtypes);
+  for (const field of [category, subtype, type, nature]) field.addEventListener("change", render);
+  window.addEventListener("pageshow", () => {
+    const saved = history.state?.bibFilters;
+    if (saved) {
+      for (const field of fields) field.value = saved[field.id] ?? "";
+    }
+    updateSubtypes();
+    render();
+  });
+  updateSubtypes();
   render();
-};
-
-document.addEventListener("DOMContentLoaded", initBibSearch);
+}

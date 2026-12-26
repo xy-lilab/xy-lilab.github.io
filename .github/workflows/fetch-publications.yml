@@ -26,11 +26,7 @@ jobs:
       # (scripts/data/jcr_2025.json) via scripts/jcr_lookup.py, stdlib only.
 
       - name: Run publication fetcher
-        id: fetch
-        run: |
-          python scripts/fetch_publications.py
-          echo "exit_code=$?" >> $GITHUB_OUTPUT
-        continue-on-error: true
+        run: python scripts/fetch_publications.py
 
       - name: Check for publication updates
         id: check

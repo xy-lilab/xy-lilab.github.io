@@ -142,9 +142,18 @@ scripts/
 
 ### 添加论文
 
-向 [`_bibliography/papers.bib`](_bibliography/papers.bib) 追加 BibTeX 条目。必填字段：`title`、`author`、`journal`、`year`、`doi`。分类字段（`category`、`subcategory`、`publication_type`、`clinical`、`basic`）驱动 `/publications/` 页的筛选 UI。
+向 [`_bibliography/papers.bib`](_bibliography/papers.bib) 追加 BibTeX 条目。请填写 `title`、`author`、`journal`、`year`，并提供 `doi` 或 `pmid`。分类字段（`category`、`subcategory`、`publication_type`、`clinical`、`basic`）驱动 `/publications/` 页的筛选 UI。
 
-也可以交给自动化：每周的 PubMed 抓取工作流会自动追加带分类的新论文。
+先核对唯一书目键、DOI、PMID、作者顺序和贡献角色。2020 年以前或带有 `web_show={false}`、`retracted={true}` 任一标记的论文保留在书目源文件中，不进入中英文成果列表、详情页或站点地图。保留撤稿标记和核查依据。公开展示的论文在中英文详情页共用原始题名和摘要。
+
+#### 团队署名与收录
+
+- 每周检索 2020 年以来所有署名位置。团队成员全名与本人同一条单位信息中的湘雅医院皮肤科或湖南省衰老生物学重点实验室匹配即可收录。按原顺序将匹配的姓名写入 `lab_authors`，用分号分隔。按 PMID 或 DOI 去重，并复核已有条目，保留人工核实的署名。
+- 中英文列表和详情分别显示团队成员的第一、共同第一、通讯或共同通讯角色。`first_author` 和 `corresponding_author` 各自保存完整名单。首位署名可由作者顺序确认，共同一作和通讯须有出版方证据，依据记入 `role_verified`。末位或联系邮箱不能单独证明通讯身份。
+- 核对原文全部署名注释后，才能将普通合作成员写入 `lab_collaborators`。其他成员标明角色待核实，纳入通知，不影响收录。无 DOI 时链接至 PubMed。
+- 当期刊声明整篇论文同等贡献，但未指明共同第一且名单包含不连续署名时，按原顺序将完整名单写入 `equal_contributors`。有 `role_verified` 依据时，单独展示团队成员的“同等贡献”，不据此推定共同一作或普通合作。只针对某项工作的同等贡献不使用此标记。
+- 已有条目未能确认团队身份的，单独标为团队署名待核实。已有一作及通讯两组贡献标记（`doc_markers`）均可与原作者名单逐人唯一匹配时，其余确认参与的成员可记录为普通合作。角色查询分别统计普通合作和待核实成员。
+- 列表中超过 20 位的作者可展开查看，详情页始终显示完整名单。抓取时优先核对 PMC 全文的明确署名标注，自动核实的记录使用 `role_verified={pmc_xml}`。
 
 ### 编辑研究方向
 

@@ -8,16 +8,15 @@ never generated.
 
 Filters:
   1. Affiliation: Xiangya Hospital OR Central South University
-  2. Listed first author must match a lab member's full name and lab affiliation
-     (co-first/corresponding-author roles require manual publisher verification)
+  2. Any author with a matching roster name and their own lab affiliation qualifies
   3. Only papers from 2020 onwards
-  4. Skips papers already in the .bib file (by PMID)
+  4. Skips duplicate PMIDs and DOIs
 
 Output:
   - Backfills authoritative abstracts on existing BibTeX entries
   - Appends new BibTeX entries to _bibliography/papers.bib
   - Prints a summary of new papers found
-  - Exits with code 0 if no new papers, 1 if new papers added (for CI notification)
+  - Success exits zero. CI uses the bibliography diff to detect changes.
 """
 
 import argparse
@@ -25,6 +24,7 @@ import html
 import json
 import re
 import sys
+import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -37,10 +37,7 @@ from classify_paper import (
     classify_clinical_basic,
 )
 
-try:
-    import jcr_lookup
-except Exception:
-    jcr_lookup = None
+import jcr_lookup
 
 
 def lookup_journal_metrics(issn, eissn, journal_name, journal_abbrev):
@@ -48,8 +45,6 @@ def lookup_journal_metrics(issn, eissn, journal_name, journal_abbrev):
     data (scripts/data/jcr_2025.json, 2025 JIF), matching by ISSN then by
     journal name / abbreviation. Returns {} when the journal is not in JCR.
     """
-    if jcr_lookup is None:
-        return {}
     return jcr_lookup.lookup(issn, eissn, journal_name, journal_abbrev)
 
 # ── Configuration ──
@@ -69,6 +64,7 @@ SEMANTIC_SCHOLAR_BATCH = "https://api.semanticscholar.org/graph/v1/paper/batch"
 AFFILIATIONS = [
     "Xiangya Hospital",
     "Central South University",
+    "Hunan Key Laboratory of Aging Biology",
 ]
 
 WEB_MIN_YEAR = 2020
@@ -104,11 +100,10 @@ def load_member_names():
     return names
 
 
-def load_existing_ids():
+def load_existing_ids(text):
     """Extract all PMIDs and DOIs already in the .bib file."""
-    text = BIB_FILE.read_text(encoding="utf-8")
-    pmids = set(re.findall(r"pmid\s*=\s*\{(\d+)\}", text))
-    dois = set(d.lower() for d in re.findall(r"doi\s*=\s*\{([^}]+)\}", text))
+    pmids = set(re.findall(r"(?im)^\s*pmid\s*=\s*\{(\d+)\}", text))
+    dois = {d.strip().lower() for d in re.findall(r"(?im)^\s*doi\s*=\s*\{([^}]+)\}", text)}
     return pmids, dois
 
 
@@ -169,13 +164,20 @@ def pubmed_fetch(pmids):
     })
     url = f"{PUBMED_EFETCH}?{params}"
     with urllib.request.urlopen(url, timeout=60) as resp:
-        return ET.fromstring(resp.read())
+        root = ET.fromstring(resp.read())
+    returned = [item.text for item in root.findall("./PubmedArticle/MedlineCitation/PMID")]
+    returned.extend(item.text for item in root.findall("./PubmedBookArticle/BookDocument/PMID"))
+    if len(returned) != len(pmids) or set(returned) != set(pmids):
+        raise RuntimeError("Incomplete or unexpected PubMed records; bibliography unchanged")
+    return root
 
 
 def normalize_text(value):
     """Collapse metadata whitespace and remove any residual markup."""
     value = html.unescape(value or "")
-    value = re.sub(r"<[^>]+>", " ", value)
+    # A pair of statistical comparisons such as "p < 0.05 and p > 0.01"
+    # is not a tag. Keep inline scientific notation intact.
+    value = re.sub(r"</?[A-Za-z][\w:.-]*(?:\s+[^<>]*)?/?>", "", value)
     return re.sub(r"\s+", " ", value).strip()
 
 
@@ -286,6 +288,12 @@ def add_valid_abstract(abstracts, sources, entry, abstract, source):
 
 def is_publication_output(paper):
     """Exclude maintenance notices that are not lab research outputs."""
+    if paper.get("pubmed_types", set()) & {
+        "published erratum", "retraction of publication", "retracted publication", "retraction notice",
+    }:
+        return False
+    if re.match(r"^\[?retraction (note|notice)\b", paper["title"], re.I):
+        return False
     return classify_type(paper["title"], paper.get("abstract", "")) != "correction"
 
 
@@ -333,7 +341,7 @@ def fetch_semantic_scholar_abstracts(entries):
 
 
 def get_author_list(article):
-    """Extract (last_name, first_name, initials, is_first, is_last) for each author."""
+    """Preserve author positions, including named groups."""
     author_list = article.find(".//AuthorList")
     if author_list is None:
         return []
@@ -348,12 +356,13 @@ def get_author_list(article):
         for ai in author.findall("AffiliationInfo"):
             affil_parts.append(ai.findtext("Affiliation", ""))
         authors.append({
+            "collective": author.findtext("CollectiveName", "").strip(),
             "last": last,
             "fore": fore,
             "initials": initials,
             "is_first": i == 0,
             "is_last": i == len(items) - 1,
-            "affiliations": " ".join(affil_parts).lower(),
+            "affiliations": "\n".join(affil_parts).lower(),
         })
     return authors
 
@@ -363,43 +372,43 @@ def normalize_name(name):
     return re.sub(r"[^a-z]", "", name.lower())
 
 
-# Affiliation patterns that confirm the author belongs to our lab.
-# At least one must match. Each pattern is a list of terms that must ALL appear.
-LAB_AFFILIATION_PATTERNS = [
-    ["hunan key laboratory", "aging biology"],      # 重点实验室
-    ["dermatol", "xiangya"],                         # 湘雅皮肤科
-]
+def is_lab_affiliation(affiliation):
+    """Require both terms in one affiliation and a distinct institution name."""
+    text = normalize_text(affiliation).lower()
+    if re.search(r"\bhunan key laboratory (?:of|for) aging biology\b", text):
+        return True
+    if ";" in text and len(re.findall(r"\bhospital\b", text)) > 1:
+        return any(is_lab_affiliation(part) for part in text.split(";"))
+    # A suffix match also accepts the Second and Third Xiangya Hospitals.
+    return "dermatol" in text and bool(re.search(
+        r"(?:^|[,;:]|\bof\b|\bdermatology\b)\s*(?:the )?xiangya hospital\b", text
+    ))
 
 
-def member_is_key_author(authors, member_name):
-    """Confirm a roster member is listed first, with their own lab affiliation.
-
-    PubMed author order does not establish corresponding authorship. Papers
-    qualifying only through co-first/corresponding roles need manual review.
-    """
-    parts = member_name.strip().split()
-    if len(parts) < 2:
-        return False
-    member_last = normalize_name(parts[-1])
-    member_first = normalize_name(" ".join(parts[:-1]))
-
+def lab_authors(authors, members):
+    """Identify every roster author independently of order and contribution."""
+    roster = {}
+    for member in members:
+        given, _, family = member.strip().rpartition(" ")
+        if given and family:
+            roster[normalize_name(given), normalize_name(family)] = member
+    matched = []
     for author in authors:
-        if not author["is_first"]:
-            continue
-        author_last = normalize_name(author["last"])
-        author_fore = normalize_name(author["fore"])
-        if author_last == member_last and author_fore == member_first:
-            # Verify affiliation matches our lab specifically
-            affil = author.get("affiliations", "")
-            if affil:
-                for pattern in LAB_AFFILIATION_PATTERNS:
-                    if all(term in affil for term in pattern):
-                        return True
-                # Affiliation exists but doesn't match our lab — skip
-                continue
-            # No affiliation data — skip (too risky for common names)
-            continue
-    return False
+        key = normalize_name(author["fore"]), normalize_name(author["last"])
+        member = roster.get(key)
+        if member and member not in matched and any(
+            is_lab_affiliation(part)
+            for part in author.get("affiliations", "").splitlines()
+        ):
+            matched.append(member)
+    return matched
+
+
+def bib_author(author):
+    if author["collective"]:
+        return "{" + author["collective"] + "}"
+    given = author["initials"].rstrip(".") + "." if author["initials"] else author["fore"]
+    return ", ".join(part for part in (author["last"], given) if part)
 
 
 def extract_paper_data(pubmed_article):
@@ -407,7 +416,10 @@ def extract_paper_data(pubmed_article):
     # PMID is at the MedlineCitation level, not inside Article
     pmid = pubmed_article.findtext(".//MedlineCitation/PMID", "")
     article = pubmed_article.find(".//Article")
-    title = article.findtext(".//ArticleTitle", "")
+    title_node = article.find("ArticleTitle")
+    title = normalize_text("".join(title_node.itertext())) if title_node is not None else ""
+    pubmed_types = {node.text.strip().lower() for node in article.findall("PublicationTypeList/PublicationType")
+                    if node.text}
     abstract = extract_abstract_text(article)
     journal = article.findtext(".//Journal/Title", "")
     journal_abbrev = article.findtext(".//Journal/ISOAbbreviation", "")
@@ -419,6 +431,10 @@ def extract_paper_data(pubmed_article):
         else:
             issn = issn_el.text or ""
     year = article.findtext(".//Journal/JournalIssue/PubDate/Year", "")
+    if not year:
+        date = article.findtext("./Journal/JournalIssue/PubDate/MedlineDate", "")
+        match = re.search(r"\b\d{4}\b", date)
+        year = match.group() if match else article.findtext("./ArticleDate/Year", "")
     month = article.findtext(".//Journal/JournalIssue/PubDate/Month", "")
     volume = article.findtext(".//Journal/JournalIssue/Volume", "")
     issue = article.findtext(".//Journal/JournalIssue/Issue", "")
@@ -427,28 +443,30 @@ def extract_paper_data(pubmed_article):
     # DOI
     doi = ""
     for eid in article.findall(".//ELocationID"):
-        if eid.get("EIdType") == "doi":
-            doi = eid.text or ""
+        if eid.get("EIdType") == "doi" and eid.get("ValidYN") != "N":
+            doi = (eid.text or "").strip()
             break
     if not doi:
-        for aid in article.findall(".//ArticleId"):
+        for aid in pubmed_article.findall("./PubmedData/ArticleIdList/ArticleId"):
             if aid.get("IdType") == "doi":
-                doi = aid.text or ""
+                doi = (aid.text or "").strip()
                 break
 
     # Authors
     authors = get_author_list(article)
-    author_str = " and ".join(
-        f"{a['last']}, {a['initials']}." for a in authors
-    )
+    author_str = " and ".join(bib_author(a) for a in authors)
 
-    # PubMed supplies ordered names, not reliable corresponding-author roles.
-    first_authors = [f"{a['fore']} {a['last']}" for a in authors if a["is_first"]]
+    # Publisher roles are verified separately from the byline.
+    first_authors = [a["collective"] or f"{a['fore']} {a['last']}".strip()
+                     for a in authors if a["is_first"]]
 
     return {
         "pmid": pmid,
+        "pubmed_types": pubmed_types,
+        "pmcid": pubmed_article.findtext("./PubmedData/ArticleIdList/ArticleId[@IdType='pmc']", ""),
         "title": title.rstrip("."),
         "abstract": abstract or "",
+        "language": article.findtext("Language", "eng"),
         "journal": journal,
         "journal_abbrev": journal_abbrev,
         "issn": issn,
@@ -504,7 +522,7 @@ def missing_abstract_entries(bib_content):
         year = bib_field(body, "year")
         if not year.isdigit() or int(year) < WEB_MIN_YEAR:
             continue
-        if bib_field(body, "web_show").lower() == "false":
+        if bib_field(body, "web_show").lower() == "false" or bib_field(body, "retracted").lower() == "true":
             continue
         if re.search(r"(?m)^\s*abstract\s*=\s*\{", body):
             continue
@@ -545,13 +563,12 @@ def insert_abstracts(bib_content, abstracts):
     return bib_content
 
 
-def backfill_missing_abstracts():
-    """Backfill existing entries from PubMed, PMC, then OpenAlex."""
-    bib_content = BIB_FILE.read_text(encoding="utf-8")
+def backfill_missing_abstracts(bib_content):
+    """Stage valid abstracts in memory until the entire refresh succeeds."""
     entries = missing_abstract_entries(bib_content)
     print(f"\nExisting public papers missing abstracts: {len(entries)}")
     if not entries:
-        return 0
+        return bib_content
 
     by_pmid = {entry["pmid"]: entry for entry in entries if entry["pmid"]}
     pubmed_records = {}
@@ -599,29 +616,39 @@ def backfill_missing_abstracts():
 
     if not abstracts:
         print("No authoritative abstracts are currently available for backfill.")
-        return 0
+        return bib_content
 
     updated_content = insert_abstracts(bib_content, abstracts)
-    BIB_FILE.write_text(updated_content, encoding="utf-8")
     for key in abstracts:
         print(f"  + {key}: abstract from {sources[key]}")
     unresolved = len(entries) - len(abstracts)
     print(f"Backfilled {len(abstracts)} abstract(s); {unresolved} remain unavailable upstream.")
-    return len(abstracts)
+    return updated_content
 
 
-def format_bibtex_entry(paper):
+def format_bibtex_entry(paper, key=None):
     """Format a paper as a BibTeX entry."""
-    key = generate_bib_key(paper)
+    key = key or generate_bib_key(paper)
     abstract = paper.get("abstract", "")
     category, subcategory = classify_paper(paper["title"], abstract)
-    paper_type = classify_type(paper["title"], abstract)
+    pubmed_types = paper.get("pubmed_types", set())
+    if "letter" in pubmed_types:
+        paper_type = "letter"
+    elif "editorial" in pubmed_types:
+        paper_type = "editorial"
+    else:
+        paper_type = classify_type(paper["title"], abstract)
     lines = [f"@article{{{key},"]
     lines.append(f"  title={{{escape_bibtex(paper['title'])}}},")
     lines.append(f"  author={{{escape_bibtex(paper['author_str'])}}},")
     lines.append(f"  first_author={{{paper['first_authors']}}},")
     if paper.get("corresponding_authors"):
         lines.append(f"  corresponding_author={{{paper['corresponding_authors']}}},")
+    if paper.get("lab_authors"):
+        lines.append(f"  lab_authors={{{'; '.join(paper['lab_authors'])}}},")
+    for field in ("role_verified", "lab_collaborators", "equal_contributors"):
+        if paper.get(field):
+            lines.append(f"  {field}={{{paper[field]}}},")
     lines.append(f"  journal={{{paper['journal']}}},")
     lines.append(f"  year={{{paper['year']}}},")
     if paper["month"]:
@@ -652,7 +679,7 @@ def format_bibtex_entry(paper):
     }
     if "impact_factor" in metrics:
         lines.append(f"  impact_factor={{{metrics['impact_factor']}}},")
-    if "jcr_quartile" in metrics:
+    if metrics.get("jcr_quartile"):
         lines.append(f"  jcr_quartile={{{metrics['jcr_quartile']}}},")
     # zero-padded IF for jekyll-scholar string-based sort (string sort == numeric sort)
     try:
@@ -667,35 +694,18 @@ def format_bibtex_entry(paper):
         lines.append(f"  clinical={{true}},")
     if is_basic:
         lines.append(f"  basic={{true}},")
-    lines.append(f"  language={{en}},")
+    lines.append("  language={zh}," if paper.get("language") == "chi" else "  language={en},")
     lines.append(f"  bibtex_show={{true}},")
-    lines.append(f"  author_verified={{pubmed_auto}},")
+    lines.append("  author_verified={pubmed_affiliation},")
     lines.append("}")
     return "\n".join(lines)
 
 
 # ── Main ──
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--backfill-only",
-        action="store_true",
-        help="Backfill missing abstracts without searching for new publications.",
-    )
-    args = parser.parse_args()
-
-    print("=" * 60)
-    print("Li Lab Publication Fetcher")
-    print("=" * 60)
-
-    backfill_missing_abstracts()
-    if args.backfill_only:
-        return 0
-
-    # Load data
+def pubmed_records(bib_content):
     members = load_member_names()
-    existing_pmids, existing_dois = load_existing_ids()
+    existing_pmids, existing_dois = load_existing_ids(bib_content)
     print(f"\nLab members: {len(members)}")
     print(f"Existing papers in .bib: {len(existing_pmids)} PMIDs, {len(existing_dois)} DOIs")
 
@@ -708,73 +718,168 @@ def main():
     all_pmids = pubmed_search(query)
     print(f"Found {len(all_pmids)} total results")
 
-    # Filter out already-known papers
-    new_pmids = [p for p in all_pmids if p not in existing_pmids]
-    print(f"New (not in .bib): {len(new_pmids)}")
-
-    if not new_pmids:
-        print("\nNo new papers to process.")
-        return 0
-
-    # Fetch details in batches of 50
-    new_papers = []
-    for i in range(0, len(new_pmids), 50):
-        batch = new_pmids[i:i+50]
-        print(f"\nFetching details for batch {i//50 + 1} ({len(batch)} papers)...")
+    for i in range(0, len(all_pmids), 50):
+        batch = all_pmids[i:i + 50]
         root = pubmed_fetch(batch)
-        time.sleep(0.5)  # Be nice to NCBI
+        time.sleep(0.5)
+        for record in root.findall("./PubmedArticle"):
+            yield extract_paper_data(record)
 
-        for pubmed_article in root.findall(".//PubmedArticle"):
-            paper = extract_paper_data(pubmed_article)
 
-            if not is_publication_output(paper):
-                print(f"  - Skipping bibliographic maintenance notice: {paper['title'][:80]}")
-                continue
+def publisher_roles(meta, paper):
+    """Read only author-linked JATS notes from this article's own front matter."""
+    if meta is None or meta.findtext("article-id[@pub-id-type='pmid']") != paper["pmid"]:
+        return {}
+    contributors = meta.findall("./contrib-group/contrib[@contrib-type='author']")
+    if not contributors or len(contributors) != len(paper["authors"]):
+        return {}
+    names, corresponding, shared = [], [], {}
+    notes = {n.get("id"): normalize_text(" ".join(n.itertext())).lower()
+             for n in meta.findall("./author-notes/fn[@id]")}
+    for node, author in zip(contributors, paper["authors"]):
+        # Fail closed on missing, abbreviated, reordered or ambiguous names.
+        for field, key in (("surname", "last"), ("given-names", "fore")):
+            value = normalize_name(node.findtext("name/" + field, ""))
+            if not value or value != normalize_name(author[key]):
+                return {}
+        name = f"{author['fore']} {author['last']}"
+        if name in names:
+            return {}
+        names.append(name)
+        refs = node.findall("xref")
+        if node.get("corresp") == "yes" or any(x.get("ref-type") == "corresp" for x in refs):
+            corresponding.append(name)
+        for ref in refs:
+            for rid in ref.get("rid", "").split():
+                note = notes.get(rid, "")
+                if re.search(r"\b(co[- ]?first authors?|shared first authorship|contributed equally)\b", note):
+                    shared.setdefault(rid, []).append(name)
+    result = {}
+    if corresponding:
+        result["corresponding_authors"] = "; ".join(corresponding)
+    groups = [group for group in shared.values() if len(group) > 1 and group == names[:len(group)]]
+    if len(groups) == 1:
+        result["first_authors"] = "; ".join(groups[0])
+    return result
 
-            # Skip if DOI already exists in .bib (catches papers added without PMID)
-            if paper["doi"] and paper["doi"].lower() in existing_dois:
-                continue
 
-            # Auto-include only verified listed first authors; other roles need review.
-            matched_member = None
-            for member in members:
-                if member_is_key_author(paper["authors"], member):
-                    matched_member = member
-                    break
+def check_publisher_roles(paper):
+    """Optional role evidence. A missing or unavailable full text never vetoes inclusion."""
+    pmcid = paper.get("pmcid", "")
+    if not re.fullmatch(r"PMC[0-9]+", pmcid):
+        return
+    params = urllib.parse.urlencode({"db": "pmc", "id": pmcid[3:], "retmode": "xml"})
+    time.sleep(0.4)
+    try:
+        with urllib.request.urlopen(f"{PUBMED_EFETCH}?{params}", timeout=20) as response:
+            root = ET.fromstring(response.read())
+    except (OSError, ET.ParseError) as error:
+        print(f"    Warning: {pmcid} roles pending: {error}")
+        return
+    meta = root.find("./article/front/article-meta")
+    roles = publisher_roles(meta, paper)
+    if roles:
+        paper.update(roles, role_verified="pmc_xml")
 
-            if matched_member:
-                paper["matched_member"] = matched_member
-                new_papers.append(paper)
 
-    print(f"\nPapers with verified lab first author: {len(new_papers)}")
-    print("Co-first/corresponding-author papers require manual publisher verification.")
+def refresh_team_fields(bib_content, updates, check_pmc):
+    """Enrich matching existing records without rewriting their curated authorship."""
+    by_doi = {p["doi"].lower(): p for p in updates.values() if p["doi"]}
 
-    if not new_papers:
-        print("No qualifying new papers found.")
-        return 0
+    def enrich(match):
+        body = match.group(0)
+        pmid, doi = bib_field(body, "pmid"), bib_field(body, "doi").lower()
+        paper = updates.get(pmid) if pmid else by_doi.get(doi)
+        if not paper or (doi and paper["doi"] and doi != paper["doi"].lower()):
+            return body
+        year = bib_field(body, "year")
+        if (not year.isdigit() or int(year) < WEB_MIN_YEAR
+                or bib_field(body, "web_show").lower() == "false"
+                or bib_field(body, "retracted").lower() == "true"):
+            return body
+        fields = {}
+        if not bib_field(body, "lab_authors"):
+            fields["lab_authors"] = "; ".join(paper["lab_authors"])
+        if not doi and paper["doi"]:
+            fields["doi"] = paper["doi"]
+        if not pmid:
+            fields["pmid"] = paper["pmid"]
+        first = bib_field(body, "first_author")
+        corr = bib_field(body, "corresponding_author")
+        evidence = bib_field(body, "role_verified")
+        if check_pmc and not evidence and not corr and first in ("", paper["first_authors"]):
+            check_publisher_roles(paper)
+            if paper.get("role_verified"):
+                fields["role_verified"] = paper["role_verified"]
+                if paper["corresponding_authors"]:
+                    fields["corresponding_author"] = paper["corresponding_authors"]
+                if not first:
+                    fields["first_author"] = paper["first_authors"]
+                elif first != paper["first_authors"]:
+                    body = body.replace("first_author={" + first + "}",
+                                        "first_author={" + paper["first_authors"] + "}", 1)
+        if not fields:
+            return body
+        prefix, rest = body.split("\n", 1)
+        return prefix + "\n" + "".join(f"  {k}={{{v}}},\n" for k, v in fields.items()) + rest
 
-    # Append to .bib file
-    bib_content = BIB_FILE.read_text(encoding="utf-8")
+    return re.sub(r"(?ms)^@article\{[^,]+,.*?^\}", enrich, bib_content)
+
+
+def select_papers(bib_content, records, check_pmc=True):
+    members = load_member_names()
+    pmids, dois = load_existing_ids(bib_content)
+    additions, updates = [], {}
+    for paper in records:
+        if not is_publication_output(paper):
+            continue
+        matched = lab_authors(paper["authors"], members)
+        if not matched:
+            continue
+        paper["lab_authors"] = matched
+        pmid, doi = paper["pmid"], paper["doi"].lower()
+        if pmid in pmids or (doi and doi in dois):
+            updates[pmid] = paper
+            continue
+        if not (paper["title"] and paper["journal"] and pmid
+                and re.fullmatch(r"\d{4}", paper["year"]) and int(paper["year"]) >= WEB_MIN_YEAR):
+            print(f"Skipping incomplete or out-of-range record: PMID {pmid}")
+            continue
+        if check_pmc:
+            check_publisher_roles(paper)
+        pmids.add(pmid)
+        if doi:
+            dois.add(doi)
+        additions.append(paper)
+    print(f"New papers with lab participation: {len(additions)}")
+    return refresh_team_fields(bib_content, updates, check_pmc), additions
+
+
+def append_new_papers(bib_content, new_papers):
+    keys = set(re.findall(r"(?m)^@\w+\{([^,]+),", bib_content))
     additions = []
     for paper in new_papers:
-        entry = format_bibtex_entry(paper)
+        key = generate_bib_key(paper)
+        if key in keys:
+            key = f"{key}_{paper['pmid']}"
+        if key in keys:
+            raise ValueError(f"Duplicate publication key: {key}")
+        keys.add(key)
+        entry = format_bibtex_entry(paper, key)
         additions.append(entry)
         print(f"\n  + [{paper['year']}] {paper['title'][:80]}...")
         print(f"    {paper['journal']}")
-        print(f"    Key author: {paper['matched_member']}")
+        print(f"    Lab authors: {'; '.join(paper['lab_authors'])}")
         print(f"    PMID: {paper['pmid']}, DOI: {paper['doi']}")
 
     # Append new entries
     separator = "\n\n% ---- Auto-fetched papers ----\n\n"
     if "Auto-fetched papers" not in bib_content:
         bib_content += separator
-    bib_content += "\n\n".join(additions) + "\n"
-    BIB_FILE.write_text(bib_content, encoding="utf-8")
+    return bib_content.rstrip() + "\n\n" + "\n\n".join(additions) + "\n"
 
-    print(f"\n{'=' * 60}")
-    print(f"Added {len(new_papers)} new paper(s) to {BIB_FILE.name}")
-    print(f"{'=' * 60}")
 
+def write_summary(new_papers):
     # Write summary for GitHub Actions
     summary_file = REPO_ROOT / "scripts" / "new_papers_summary.md"
     lines = [f"# New Publications Found ({len(new_papers)})\n"]
@@ -796,14 +901,60 @@ def main():
         lines.append(f"- **Journal**: {paper['journal']}" + (
             f" — {' · '.join(metrics_bits)}" if metrics_bits else " — *metrics not found*"))
         lines.append(f"- **Year**: {paper['year']}")
-        lines.append(f"- **Key author**: {paper['matched_member']}")
+        lines.append(f"- **Lab authors**: {'; '.join(paper['lab_authors'])}")
+        lines.append(f"- **First / co-first**: {paper['first_authors']}")
+        lines.append(f"- **Correspondence**: {paper['corresponding_authors'] or 'Pending verification'}")
+        collaborators = paper.get("lab_collaborators", "")
+        if collaborators:
+            lines.append(f"- **Collaborators**: {collaborators}")
+        confirmed = set(paper["first_authors"].split("; ") + paper["corresponding_authors"].split("; ")
+                        + collaborators.split("; "))
+        pending = [name for name in paper["lab_authors"] if name not in confirmed]
+        if pending:
+            lines.append(f"- **Roles to check**: {'; '.join(pending)}")
         lines.append(f"- **Classification**: {' · '.join(class_bits) if class_bits else '-'}")
-        lines.append(f"- **DOI**: {paper['doi']}")
-        lines.append(f"- **PMID**: {paper['pmid']}")
+        if paper["doi"]:
+            lines.append(f"- **DOI**: {paper['doi']}")
+        lines.append(f"- **PMID**: [{paper['pmid']}](https://pubmed.ncbi.nlm.nih.gov/{paper['pmid']}/)")
         lines.append("")
     summary_file.write_text("\n".join(lines), encoding="utf-8")
 
-    return 1  # Signal: new papers found
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--backfill-only",
+        action="store_true",
+        help="Backfill missing abstracts without searching for new publications.",
+    )
+    args = parser.parse_args()
+
+    print("=" * 60)
+    print("Li Lab Publication Fetcher")
+    print("=" * 60)
+
+    original = BIB_FILE.read_text(encoding="utf-8")
+    updated = backfill_missing_abstracts(original)
+    new_papers = []
+    if not args.backfill_only:
+        updated, new_papers = select_papers(updated, pubmed_records(updated))
+    if new_papers:
+        updated = append_new_papers(updated, new_papers)
+        write_summary(new_papers)
+
+    if updated != original:
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=BIB_FILE.parent,
+                                             prefix=".papers-", delete=False) as handle:
+                temporary = Path(handle.name)
+                handle.write(updated)
+            temporary.replace(BIB_FILE)
+        finally:
+            if temporary:
+                temporary.unlink(missing_ok=True)
+        print(f"Updated {BIB_FILE.name} with {len(new_papers)} new paper(s).")
+    return 0
 
 
 if __name__ == "__main__":

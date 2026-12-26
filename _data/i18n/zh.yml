@@ -46,9 +46,36 @@ people:
   technicians: 技术人员
 
 publications:
+  team_unconfirmed: 团队署名待核实
+  roles:
+    first: 第一作者
+    co_first: 共同第一作者
+    corresponding: 通讯作者
+    co_corresponding: 共同通讯作者
+    equal_contribution: 同等贡献
+    collaborator: 普通合作
+    pending: 团队参与 · 角色待核实
   page_title: 论文发表
   page_desc: 实验室发表论文。
+  back: 返回论文列表
+  search: 输入标题、作者或关键词筛选…
+  results: "显示 {visible} 篇，共 {total} 篇"
+  all_types: 全部类型
+  types:
+    original: 原创研究
+    observational: 观察性研究
+    comparative: 比较研究
+    review: 综述
+    systematic_review: 系统综述
+    clinical_trial: 临床试验
+    meta_analysis: 荟萃分析
+    case_report: 个案报告
+    letter: 信函/评论
+    editorial: 社论
+    guideline: 共识/指南
   read_more: 查看详情
+  authors_unavailable: 完整作者名单请见出版社原文。
+  more_authors: "查看其余 %count% 位作者"
   abstract: 摘要
   abstract_unavailable: 本站暂未收录摘要。
   view_publisher: 请查看出版社原文。

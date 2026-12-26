@@ -3,6 +3,8 @@ import xml.etree.ElementTree as ET
 import io
 import json
 import urllib.parse
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import fetch_publications as subject
@@ -66,17 +68,28 @@ class AuthorEligibilityTests(unittest.TestCase):
                 "is_last": not first, "affiliations": affiliation.lower()}
 
     def test_requires_full_name_and_author_specific_lab_affiliation(self):
-        self.assertTrue(subject.member_is_key_author([self.author()], "Ji Li"))
+        self.assertTrue(subject.lab_authors([self.author()], ["Ji Li"]))
         for author in (
             self.author(fore=""), self.author(fore="J"), self.author(fore="Jing"),
             self.author(affiliation="Department of Cardiology, Central South University"),
             self.author(affiliation=""),
         ):
             with self.subTest(author=author):
-                self.assertFalse(subject.member_is_key_author([author], "Ji Li"))
+                self.assertFalse(subject.lab_authors([author], ["Ji Li"]))
 
-    def test_last_position_does_not_establish_corresponding_authorship(self):
-        self.assertFalse(subject.member_is_key_author([self.author(first=False)], "Ji Li"))
+    def test_affiliation_must_identify_the_right_institution_in_one_entry(self):
+        for institution in ("The Second Xiangya Hospital", "Third Xiangya Hospital",
+                            "2nd Xiangya Hospital", "Xiangya School of Medicine"):
+            with self.subTest(institution=institution):
+                author = self.author(affiliation=f"Department of Dermatology, {institution}")
+                self.assertFalse(subject.lab_authors([author], ["Ji Li"]))
+        mixed = self.author(affiliation="Dermatology, Other Hospital\nCardiology, Xiangya Hospital")
+        self.assertFalse(subject.lab_authors([mixed], ["Ji Li"]))
+        lab = self.author(affiliation="Hunan Key Laboratory of Aging Biology")
+        self.assertTrue(subject.lab_authors([lab], ["Ji Li"]))
+
+    def test_last_position_qualifies_for_inclusion(self):
+        self.assertEqual(subject.lab_authors([self.author(first=False)], ["Ji Li"]), ["Ji Li"])
 
     def test_pubmed_extraction_does_not_invent_corresponding_author(self):
         record = ET.fromstring('''<PubmedArticle><MedlineCitation><PMID>123</PMID>
@@ -87,6 +100,10 @@ class AuthorEligibilityTests(unittest.TestCase):
 
 
 class AbstractExtractionTests(unittest.TestCase):
+    def test_preserves_comparisons_and_inline_scientific_text(self):
+        text = "p &lt; 0.05 and p &gt; 0.01 for CO<sub>2</sub>"
+        self.assertEqual(subject.normalize_text(text), "p < 0.05 and p > 0.01 for CO2")
+
     def test_joins_all_labelled_pubmed_sections(self):
         article = ET.fromstring(
             """
@@ -138,6 +155,21 @@ class AbstractExtractionTests(unittest.TestCase):
             }],
         )
 
+    def test_retracted_papers_are_not_public_abstract_candidates(self):
+        bib = """@article{archived,
+  year={2026},
+  retracted={true},
+  web_show={true},
+  selected={true},
+  clinical={true},
+}
+@article{visible,
+  year={2026},
+  retracted={false},
+}
+"""
+        self.assertEqual([p["key"] for p in subject.missing_abstract_entries(bib)], ["visible"])
+
     def test_secondary_index_fallback_excludes_non_abstract_article_types(self):
         letter = {"doi": "10.1000/letter", "publication_type": "letter"}
         case_report = {"doi": "10.1000/case", "publication_type": "case_report"}
@@ -185,6 +217,10 @@ class AbstractExtractionTests(unittest.TestCase):
     def test_excludes_corrections_errata_and_corrigenda_as_outputs(self):
         for title in (
             "Correction: Example article",
+            "Publisher Correction: Consensus guidelines on skin health",
+            "Retracted: An example study",
+            "Retraction of an example study",
+            "Retraction Note: Example study",
             "Erratum for Example article",
             "Corrigendum to Example article",
         ):
@@ -197,6 +233,181 @@ class AbstractExtractionTests(unittest.TestCase):
             "title": "A genuine research article",
             "abstract": "A genuine research abstract.",
         }))
+
+
+class PublicationRefreshTests(unittest.TestCase):
+    def record(self, pmid="1", doi="10.1000/example", kind="Journal Article"):
+        return f"""<PubmedArticle>
+          <MedlineCitation><PMID>{pmid}</PMID><Article>
+            <Journal><Title>Example Journal</Title><ISOAbbreviation>Ex J</ISOAbbreviation>
+              <JournalIssue><PubDate><MedlineDate>2026 Jan-Feb</MedlineDate></PubDate></JournalIssue>
+            </Journal>
+            <ArticleTitle>Example <i>study</i> with formatting.</ArticleTitle>
+            <PublicationTypeList><PublicationType>{kind}</PublicationType></PublicationTypeList>
+            <AuthorList>
+              <Author><ForeName>Ji</ForeName><LastName>Li</LastName><Initials>J</Initials>
+                <AffiliationInfo><Affiliation>Dermatology, Xiangya Hospital</Affiliation></AffiliationInfo>
+              </Author>
+              <Author><CollectiveName>One and Two Group</CollectiveName></Author>
+              <Author><ForeName>Ming</ForeName><LastName>Wu</LastName></Author>
+            </AuthorList>
+          </Article></MedlineCitation>
+          <PubmedData><ArticleIdList><ArticleId IdType="doi">{doi}</ArticleId></ArticleIdList></PubmedData>
+        </PubmedArticle>"""
+
+    def test_middle_and_last_members_all_included_without_inventing_roles(self):
+        record = ET.fromstring(self.record(doi=""))
+        byline = record.find(".//AuthorList")
+        byline.insert(0, ET.fromstring("<Author><ForeName>He</ForeName><LastName>Zhao</LastName></Author>"))
+        byline.append(ET.fromstring("""<Author><ForeName>Ben</ForeName><LastName>Wang</LastName>
+            <AffiliationInfo><Affiliation>Dermatology, Xiangya Hospital. Electronic address: test@example.org</Affiliation></AffiliationInfo>
+            </Author>"""))
+        paper = subject.extract_paper_data(record)
+        with patch.object(subject, "load_member_names", return_value=["Ben Wang", "Ji Li"]):
+            _, additions = subject.select_papers("", [paper])
+            self.assertEqual(additions[0]["lab_authors"], ["Ji Li", "Ben Wang"])
+            bib = subject.append_new_papers("", additions)
+            self.assertIn("first_author={He Zhao}", bib)
+            self.assertIn("lab_authors={Ji Li; Ben Wang}", bib)
+            self.assertNotIn("corresponding_author=", bib)
+            self.assertNotIn("lab_collaborators=", bib)
+            self.assertNotIn("doi=", bib)
+            self.assertEqual(subject.select_papers(bib, [paper]), (bib, []))
+
+    def test_publisher_links_co_first_and_multiple_corresponding_authors(self):
+        paper = {"pmid": "123", "authors": [
+            {"fore": "He", "last": "Zhao"}, {"fore": "Jin", "last": "Tang"},
+            {"fore": "Ben", "last": "Wang"}, {"fore": "Ji", "last": "Li"}]}
+        meta = ET.fromstring("""<article-meta><article-id pub-id-type="pmid">123</article-id>
+          <contrib-group>
+            <contrib contrib-type="author"><name><surname>Zhao</surname><given-names>He</given-names></name><xref rid="eq"/></contrib>
+            <contrib contrib-type="author"><name><surname>Tang</surname><given-names>Jin</given-names></name><xref rid="eq"/></contrib>
+            <contrib contrib-type="author" corresp="yes"><name><surname>Wang</surname><given-names>Ben</given-names></name></contrib>
+            <contrib contrib-type="author"><name><surname>Li</surname><given-names>Ji</given-names></name><xref ref-type="corresp" rid="c"/></contrib>
+          </contrib-group>
+          <author-notes><fn id="eq"><p>These authors contributed equally.</p></fn></author-notes>
+        </article-meta>""")
+        self.assertEqual(subject.publisher_roles(meta, paper), {
+            "first_authors": "He Zhao; Jin Tang", "corresponding_authors": "Ben Wang; Ji Li"})
+        meta.find(".//fn/p").text = "These authors jointly supervised this work."
+        self.assertNotIn("first_authors", subject.publisher_roles(meta, paper))
+        self.assertEqual(subject.publisher_roles(meta, dict(paper, pmid="124")), {})
+        paper["authors"].reverse()
+        self.assertEqual(subject.publisher_roles(meta, paper), {})
+
+    @patch.object(subject.urllib.request, "urlopen", side_effect=TimeoutError())
+    def test_unavailable_pmc_does_not_exclude_new_papers(self, urlopen):
+        paper = subject.extract_paper_data(ET.fromstring(self.record()))
+        paper["pmcid"] = "PMC123"
+        _, additions = subject.select_papers("", [paper])
+        self.assertEqual(len(additions), 1)
+        self.assertEqual(additions[0]["corresponding_authors"], "")
+
+    def test_backfill_preserves_verified_fields_and_ignores_archives(self):
+        paper = subject.extract_paper_data(ET.fromstring(self.record()))
+        existing = """@article{a,
+  doi={10.1000/example},
+  pmid={1},
+  year={2026},
+  first_author={Ji Li; Ming Wu},
+  corresponding_author={Ming Wu},
+  role_verified={doc_markers},
+}
+"""
+        updated, new = subject.select_papers(existing, [paper])
+        self.assertFalse(new)
+        self.assertEqual(updated.replace("  lab_authors={Ji Li},\n", ""), existing)
+        self.assertEqual(subject.select_papers(updated, [paper]), (updated, []))
+        for flag in ("retracted={true}", "web_show={false}", "year={2019}"):
+            hidden = existing.replace("year={2026}", flag if flag.startswith("year") else flag + ",\n  year={2026}")
+            self.assertEqual(subject.select_papers(hidden, [paper]), (hidden, []))
+
+    def test_extracts_complete_title_doi_year_and_ordered_authors(self):
+        paper = subject.extract_paper_data(ET.fromstring(self.record()))
+        self.assertEqual(paper["title"], "Example study with formatting")
+        self.assertEqual((paper["doi"], paper["year"]), ("10.1000/example", "2026"))
+        self.assertEqual(paper["author_str"], "Li, J. and {One and Two Group} and Wu, Ming")
+        self.assertEqual(paper["first_authors"], "Ji Li")
+        self.assertTrue(subject.is_publication_output(paper))
+
+    def test_pubmed_notices_are_rejected_even_without_title_prefix(self):
+        for kind in ("Published Erratum", "Retracted Publication", "Retraction of Publication", "Retraction Notice"):
+            with self.subTest(kind=kind):
+                paper = subject.extract_paper_data(ET.fromstring(self.record(kind=kind)))
+                self.assertFalse(subject.is_publication_output(paper))
+
+    def test_explicit_editorial_and_letter_types_override_abstract_keywords(self):
+        for kind in ("Letter", "Editorial"):
+            with self.subTest(kind=kind):
+                paper = subject.extract_paper_data(ET.fromstring(self.record(kind=kind)))
+                paper["abstract"] = "We discuss the clinical trial results."
+                entry = subject.format_bibtex_entry(paper)
+                self.assertIn(f"publication_type={{{kind.lower()}}}", entry)
+                self.assertNotIn("abstract={", entry)
+
+    @patch.object(subject.urllib.request, "urlopen")
+    def test_incomplete_duplicate_or_unexpected_fetch_fails(self, urlopen):
+        for ids in (["1"], ["1", "1"], ["1", "3"]):
+            with self.subTest(ids=ids):
+                xml = "<PubmedArticleSet>" + "".join(self.record(i) for i in ids) + "</PubmedArticleSet>"
+                urlopen.return_value = io.BytesIO(xml.encode())
+                with self.assertRaises(RuntimeError):
+                    subject.pubmed_fetch(["1", "2"])
+
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "papers.bib"
+        self.path.write_text("@article{old,\n  year={2017},\n}\n", encoding="utf-8")
+        for mock in (
+            patch.object(subject, "BIB_FILE", self.path),
+            patch.object(subject, "load_member_names", return_value=["Ji Li"]),
+            patch.object(subject, "write_summary"),
+            patch.object(subject, "lookup_journal_metrics", return_value={}),
+            patch.object(subject.time, "sleep"),
+            patch("sys.stdout", new_callable=io.StringIO),
+            patch("sys.argv", ["fetch_publications.py"]),
+        ):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    @patch.object(subject, "pubmed_search", side_effect=RuntimeError("incomplete search"))
+    @patch.object(subject, "backfill_missing_abstracts", return_value="staged changes")
+    def test_search_failure_after_backfill_leaves_original_untouched(self, backfill, search):
+        original = self.path.read_bytes()
+        with self.assertRaises(RuntimeError):
+            subject.main()
+        self.assertEqual(self.path.read_bytes(), original)
+        subject.write_summary.assert_not_called()
+
+    @patch.object(subject, "pubmed_search")
+    @patch.object(subject, "backfill_missing_abstracts", return_value="updated abstract")
+    def test_backfill_only_skips_search_and_commits_staged_text(self, backfill, search):
+        with patch("sys.argv", ["fetch_publications.py", "--backfill-only"]):
+            self.assertEqual(subject.main(), 0)
+        search.assert_not_called()
+        self.assertEqual(self.path.read_text(), "updated abstract")
+
+    @patch.object(subject, "pubmed_search", return_value=[])
+    def test_empty_search_succeeds_without_rewriting(self, search):
+        before = self.path.stat().st_ino
+        self.assertEqual(subject.main(), 0)
+        self.assertEqual(self.path.stat().st_ino, before)
+        subject.write_summary.assert_not_called()
+
+    @patch.object(subject, "pubmed_search", return_value=["1", "2", "3"])
+    @patch.object(subject.urllib.request, "urlopen")
+    def test_success_is_zero_and_deduplicates_dois_and_keys(self, urlopen, search):
+        records = self.record() + self.record("2", "10.1000/EXAMPLE") + self.record("3", "10.1000/other")
+        urlopen.return_value = io.BytesIO(f"<PubmedArticleSet>{records}</PubmedArticleSet>".encode())
+        self.assertEqual(subject.main(), 0)
+        result = self.path.read_text()
+        self.assertEqual(result.count("@article{"), 3)
+        self.assertIn("@article{li2026exj_example,", result)
+        self.assertIn("@article{li2026exj_example_3,", result)
+        self.assertNotIn("pmid={2}", result)
+        self.assertEqual(result.count("10.1000/example"), 1)
+        subject.write_summary.assert_called_once()
 
 
 if __name__ == "__main__":

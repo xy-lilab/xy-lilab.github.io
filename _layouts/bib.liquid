@@ -1,9 +1,9 @@
 ---
 ---
-{%- comment -%} Website shows 2020+ only; pre-2020 entries stay in papers.bib (queryable / archival) but are not rendered. Entries may also opt out with web_show={false}. {%- endcomment -%}
-{% assign _web_year = entry.year | plus: 0 %}
-{% if _web_year >= 2020 and entry.web_show != "false" %}
-{% assign publication_detail_url = entry.key | prepend: '/bibliography/' | append: '/' | relative_url %}
+{% assign lang = page.lang | default: 'en' %}
+{% assign ui = site.data.i18n[lang].publications %}
+{% assign detail_path = details %}
+{% if lang == 'zh' %}{% assign detail_path = details | prepend: '/zh' %}{% endif %}
 {% assign has_preview = false %}
 {% if site.enable_publication_thumbnails and entry.preview and page.hide_publication_thumbnails != true %}
   {% assign has_preview = true %}
@@ -18,20 +18,20 @@
 {% assign proceedings = 'inproceedings,incollection' | split: ',' %}
 {% assign thesis = 'thesis,mastersthesis,phdthesis' | split: ',' %}
 {% if entry.type == 'article' %}
-  {% capture entrytype %}<span class="bib-journal">{{ entry.journal }}</span>{% endcapture %}
+  {% capture entrytype %}<span class="bib-journal">{{ entry.journal | escape }}</span>{% endcapture %}
 {% elsif proceedings contains entry.type %}
-  {% capture entrytype %}<span class="bib-journal">In {{ entry.booktitle }}</span>{% endcapture %}
+  {% capture entrytype %}<span class="bib-journal">In {{ entry.booktitle | escape }}</span>{% endcapture %}
 {% elsif thesis contains entry.type %}
-  {% capture entrytype %}<span class="bib-journal">{{ entry.school }}</span>{% endcapture %}
+  {% capture entrytype %}<span class="bib-journal">{{ entry.school | escape }}</span>{% endcapture %}
 {% else %}
   {% capture entrytype %}{% endcapture %}
 {% endif %}
 {% assign entryyear = '' %}
 {% if entry.year %}
-  {% capture entryyear %}{{ " " }}{{ entry.year }}{% endcapture %}
+  {% capture entryyear %}{{ " " }}{{ entry.year | escape }}{% endcapture %}
 {% endif %}
 {% if entry.location %}
-  {% capture entrytype %}{{ entrytype }}{{ ", " }}{{ entry.location }}{% endcapture %}
+  {% capture entrytype %}{{ entrytype }}{{ ", " }}{{ entry.location | escape }}{% endcapture %}
 {% endif %}
 {% if entry.additional_info %}
   {% capture entrytype %}{{ entrytype }}{{ entry.additional_info | markdownify | remove: '<p>' | remove: '</p>' }}{% endcapture %}
@@ -42,46 +42,46 @@
 {% endif %}
 {% assign entrytype_text = entrytype | strip_html | strip %}
 
-<li class="bib-entry" data-year="{{ entry.year }}" data-category="{{ entry.category }}" data-subcategory="{{ entry.subcategory }}" data-type="{{ entry.publication_type }}" data-clinical="{{ entry.clinical }}" data-basic="{{ entry.basic }}" data-if="{{ entry.impact_factor }}" data-jcr="{{ entry.jcr_quartile }}">
-  <div class="bib-row{% unless has_preview %} bib-row--no-preview{% endunless %}">
-    {% if has_preview %}
-      <div class="bib-thumb">
-        <img src="{{ entry_path }}" alt="Image for {{ entry.title }}" loading="lazy">
+<div class="bib-row{% unless has_preview %} bib-row--no-preview{% endunless %}"
+     data-year="{{ entry.year | escape }}" data-category="{{ entry.category | escape }}"
+     data-subcategory="{{ entry.subcategory | escape }}" data-type="{{ entry.publication_type | escape }}"
+     data-clinical="{{ entry.clinical | escape }}" data-basic="{{ entry.basic | escape }}"
+     data-if="{{ entry.impact_factor | escape }}" data-jcr="{{ entry.jcr_quartile | escape }}">
+  {% if has_preview %}
+    <div class="bib-thumb">
+      <img src="{{ entry_path | escape }}" alt="Image for {{ entry.title | escape }}" loading="lazy">
+    </div>
+  {% endif %}
+  <div class="bib-content">
+    <div class="bib-main">
+      <h2 class="bib-title">
+        {% if entry.key %}
+          <a href="{{ detail_path | escape }}">{{ entry.title | escape }}</a>
+        {% else %}
+          <span>{{ entry.title | escape }}</span>
+        {% endif %}
+        {% assign citation_count = 0 %}
+        {% if site.data.citations[entry.key] %}
+          {% assign citation_count = site.data.citations[entry.key].citations %}
+        {% endif %}
+        {% if citation_count > 0 %}
+          <span class="bib-citation-badge" title="{{ citation_count }} citations"><i class="fas fa-quote-right"></i> {{ citation_count }}</span>
+        {% endif %}
+      </h2>
+
+      <div class="bib-authors">
+        {% include bib_authors.liquid entry=entry %}
+      </div>
+
+      <div class="bib-meta">
+        {{ entrytype }}{% if entrytype_text != "" and entryyear != "" %}.{% endif %}{{ entryyear }}.{% if entry.doi %} <a href="https://doi.org/{{ entry.doi | escape }}">doi:{{ entry.doi | escape }}</a>{% elsif entry.pmid %} <a href="https://pubmed.ncbi.nlm.nih.gov/{{ entry.pmid | escape }}/">PMID {{ entry.pmid | escape }}</a>{% endif %}
+      </div>
+    </div>
+
+    {% if entry.key %}
+      <div class="bib-actions">
+        <a class="bib-link" href="{{ detail_path | escape }}">{{ ui.read_more }}</a>
       </div>
     {% endif %}
-    <div class="bib-content">
-      <div class="bib-main">
-        <h2 class="bib-title">
-          {% if entry.key %}
-            <a href="{{ publication_detail_url }}">{{ entry.title }}</a>
-          {% else %}
-            <span>{{ entry.title }}</span>
-          {% endif %}
-          {% assign citation_count = 0 %}
-          {% if site.data.citations[entry.key] %}
-            {% assign citation_count = site.data.citations[entry.key].citations %}
-          {% endif %}
-          {% if citation_count > 0 %}
-            <span class="bib-citation-badge" title="{{ citation_count }} citations"><i class="fas fa-quote-right"></i> {{ citation_count }}</span>
-          {% endif %}
-        </h2>
-
-        <div class="bib-authors">
-          {% include bib_authors.liquid entry=entry %}
-        </div>
-
-        <div class="bib-meta">
-          {{ entrytype }}{% if entrytype_text != "" and entryyear != "" %}.{% endif %}{{ entryyear }}.{% if entry.doi %} <a href="https://doi.org/{{ entry.doi }}">doi:{{ entry.doi }}</a>{% endif %}
-        </div>
-      </div>
-
-      {% if entry.key %}
-        {% assign publication_lang = page.lang | default: 'en' %}
-        <div class="bib-actions">
-          <a class="bib-link" href="{{ publication_detail_url }}">{{ site.data.i18n[publication_lang].publications.read_more }}</a>
-        </div>
-      {% endif %}
-    </div>
   </div>
-</li>
-{% endif %}
+</div>

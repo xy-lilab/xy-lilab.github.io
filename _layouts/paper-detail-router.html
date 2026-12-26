@@ -1,56 +1,46 @@
 ---
+layout: v2
 ---
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  {% include head.liquid extra_css="/assets/css/academicons.min.css,/assets/css/v2-pages.css" %}
-</head>
-<body class="v2-body">
-  {% assign publication_venue = page.entry.journal | default: page.entry.booktitle %}
-  {% assign publication_ui = site.data.i18n.en.publications %}
-
-  {% include nav.liquid %}
-
-  <main>
-    <div class="v2-page v2-page--paper">
-      <header class="v2-page__header">
-        {% if publication_venue or page.entry.year %}
-          <p class="v2-page__lead">
-            {% if publication_venue %}<em>{{ publication_venue }}</em>{% endif %}
-            {% if publication_venue and page.entry.year %} · {% endif %}
-            {% if page.entry.year %}{{ page.entry.year }}{% endif %}
-          </p>
-        {% endif %}
-        <h1 class="v2-page__title">{{ page.title }}</h1>
-      </header>
-      <article class="v2-page__content">
-        {% if page.entry.author %}
-          <p class="v2-paper__authors">{% include bib_authors.liquid entry=page.entry full=true %}</p>
-        {% endif %}
+{% assign lang = page.lang | default: 'en' %}
+{% assign ui = site.data.i18n[lang].publications %}
+{% assign venue = page.entry.journal | default: page.entry.booktitle %}
+{% assign publication_lang = page.entry.language | default: 'en' %}
+{% assign list_url = '/publications/' %}
+{% if lang == 'zh' %}{% assign list_url = '/zh/publications/' %}{% endif %}
+<div class="v2-page v2-page--paper">
+  <header class="v2-page__header">
+    {% if venue or page.entry.year %}
+      <p class="v2-page__lead">
+        {% if venue %}<em>{{ venue | escape }}</em>{% endif %}
+        {% if venue and page.entry.year %} · {% endif %}
+        {{ page.entry.year | escape }}
+      </p>
+    {% endif %}
+    <h1 class="v2-page__title">
+      <span lang="{{ publication_lang | escape }}">{{ page.title | escape }}</span>
+    </h1>
+  </header>
+  <article class="v2-page__content">
+    <p class="v2-paper__authors">{% include bib_authors.liquid entry=page.entry full=true %}</p>
+    {% if page.entry.doi %}
+      <p><a href="https://doi.org/{{ page.entry.doi | escape }}">doi:{{ page.entry.doi | escape }}</a></p>
+    {% elsif page.entry.pmid %}
+      <p><a href="https://pubmed.ncbi.nlm.nih.gov/{{ page.entry.pmid | escape }}/">PMID {{ page.entry.pmid | escape }}</a></p>
+    {% endif %}
+    <hr>
+    <h2>{{ ui.abstract }}</h2>
+    {% if page.entry.abstract %}
+      <p lang="{{ publication_lang | escape }}">{{ page.entry.abstract | escape }}</p>
+    {% else %}
+      <p>
+        {{ ui.abstract_unavailable }}
         {% if page.entry.doi %}
-          <p>
-            <a href="https://doi.org/{{ page.entry.doi }}" target="_blank" rel="noopener noreferrer">doi:{{ page.entry.doi }}</a>
-          </p>
+          <a href="https://doi.org/{{ page.entry.doi | escape }}">{{ ui.view_publisher }}</a>
         {% endif %}
-        <hr>
-        <h2>{{ publication_ui.abstract }}</h2>
-        {% if page.entry.abstract %}
-          <p>{{ page.entry.abstract }}</p>
-        {% else %}
-          <p>
-            {{ publication_ui.abstract_unavailable }}
-            {% if page.entry.doi %}
-              <a href="https://doi.org/{{ page.entry.doi }}" target="_blank" rel="noopener noreferrer">{{ publication_ui.view_publisher }}</a>
-            {% endif %}
-          </p>
-        {% endif %}
-        <p class="v2-member-detail__back">
-          <a href="#" onclick="event.preventDefault(); if(document.referrer && document.referrer.includes(location.hostname)){history.back();}else{location.href='{{ '/publications/' | relative_url }}';}">&larr; Back to publications</a>
-        </p>
-      </article>
-    </div>
-  </main>
-
-  {% include footer.liquid %}
-</body>
-</html>
+      </p>
+    {% endif %}
+    <p class="v2-member-detail__back">
+      <a href="{{ list_url | relative_url }}" data-paper-back>&larr; {{ ui.back }}</a>
+    </p>
+  </article>
+</div>

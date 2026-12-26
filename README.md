@@ -142,9 +142,19 @@ Edit [`_data/members.yml`](_data/members.yml):
 
 ### Adding a publication
 
-Append a BibTeX entry to [`_bibliography/papers.bib`](_bibliography/papers.bib). Required fields: `title`, `author`, `journal`, `year`, `doi`. Classification fields (`category`, `subcategory`, `publication_type`, `clinical`, `basic`) drive the filtering UI on `/publications/`.
+Append a BibTeX entry to [`_bibliography/papers.bib`](_bibliography/papers.bib). Include `title`, `author`, `journal`, `year` and at least one of `doi` or `pmid`. Classification fields (`category`, `subcategory`, `publication_type`, `clinical`, `basic`) drive the filtering UI on `/publications/`.
 
-Alternatively, let the automation do it — the PubMed fetch workflow (weekly) auto-appends new papers with classification.
+Check key, DOI and PMID uniqueness, author order, and contribution roles. Entries before 2020 or marked `web_show={false}` or `retracted={true}` stay in the source library and are excluded from both languages' lists, details, and sitemap. Preserve the retraction flag and supporting notes. Both language versions use the original title and abstract for public papers.
+
+#### Team authorship
+
+- Import every paper with a roster member at any author position, including collaborations. Record all matched full names in byline order in `lab_authors` (semicolon separated). Require Xiangya Hospital dermatology or the Hunan aging-biology laboratory in one affiliation of that author. Do not combine institutions or match initials, prefixes, or another author's affiliation. Preserve group authors in order. Deduplicate by PMID or DOI and accept a PMID without a DOI.
+- Keep semicolon-separated `first_author` and `corresponding_author` independent of inclusion. Use the byline for the listed first author and explicit publisher evidence for equal first contributions and correspondence (including shared roles). Never infer roles from position alone beyond first place, or from a contact email. Mark unverified roles in the review summary. Recheck previously imported records without replacing curated role fields.
+- Use `lab_collaborators` only for team members confirmed as ordinary coauthors after checking all first and corresponding author notes. Otherwise keep additional team members pending review. Preserve evidence in `role_verified`. Legacy last-position guesses alone do not count as confirmed correspondence.
+- Record a verified article-wide equal contribution statement naming nonconsecutive authors without explicit shared first authorship in `equal_contributors`, in byline order. With `role_verified`, show these team members separately under “Equal contribution”. This label alone establishes neither co-first authorship nor ordinary collaboration. Exclude equal work on individual tasks.
+- Show team authors and recorded first, co-first, corresponding and co-corresponding roles in both languages on publication lists and details. Use author names from the corresponding metadata fields. Team participation alone does not imply a specific contribution. Link to PubMed when a DOI is unavailable.
+- Existing papers without a reliable team match retain their source record and show a separate affiliation review notice. When both curated contribution lists (`doc_markers`) map to unique full names in the original byline, members outside both lists can be recorded as collaborators. The role query helper distinguishes these names from pending roles.
+- Lists collapse bylines after 20 authors. Details retain the full byline. The shared author template uses the team role filter in `_plugins/team_roles.rb`. When available, check PMC article metadata for explicit author-linked correspondence and shared first-author notes. Use `role_verified={pmc_xml}` for these annotations. Uncertain or missing notes never exclude a paper.
 
 ### Editing research narratives
 

@@ -124,6 +124,9 @@ exclude:
   - Gemfile.lock
   - LICENSE
   - README.md
+  - README.zh.md
+  - AGENTS.md
+  - CLAUDE.md
   - scripts/
   - vendor
 keep_files:
@@ -158,8 +161,9 @@ display_categories: []
 # -----------------------------------------------------------------------------
 
 scholar:
-  last_name: [Ji]
-  first_name: [Li, L.]
+  # Highlight full-name matches only. Initials alone are ambiguous.
+  last_name: [Li]
+  first_name: [Ji]
 
   style: apa
   locale: en
@@ -177,9 +181,13 @@ scholar:
 
   details_dir: bibliography
   details_layout: paper-detail-router.html
-  details_link: ""
+  # The row template already links the title and the localized detail action.
+  details_link: false
+  bibliography_item_attributes:
+    class: bib-entry
 
-  query: "@*"
+  # Also controls detail generation. Keep narrower list queries in sync.
+  query: "@*[year>=2020,web_show!=false,retracted!=true]"
   group_by: year
   group_order: descending
   # sort_if is zero-padded (e.g. "011.80") so jekyll-scholar's string sort == numeric sort
@@ -187,8 +195,7 @@ scholar:
   order: descending
 
 # Maximum number of authors to be shown for each publication (more authors are visible on click)
-max_author_limit:  # leave blank to always show all authors
-more_authors_animation_delay: 10 # more authors are revealed on click using animation; smaller delay means faster animation
+max_author_limit: 20  # Details always show the full byline
 
 # Enables publication thumbnails. If disabled, none of the publications will display thumbnails, even if specified in the bib entry.
 enable_publication_thumbnails: true

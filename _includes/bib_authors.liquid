@@ -1,74 +1,56 @@
-{% assign author_array_size = include.entry.author_array | size %}
-{% assign author_array_limit = author_array_size %}
-{% if include.full != true and site.max_author_limit and author_array_size > site.max_author_limit %}
-  {% assign author_array_limit = site.max_author_limit %}
+{% assign authors = include.entry.author_array %}
+{% assign author_count = authors | size %}
+{% assign limit = author_count %}
+{% if include.full != true and site.max_author_limit and site.max_author_limit > 0 %}
+  {% assign limit = site.max_author_limit | at_most: author_count %}
 {% endif %}
-{%- for author in include.entry.author_array limit: author_array_limit -%}
-  {% assign author_is_self = false %}
-  {%- assign author_last_name = author.last | regex_replace: '[*∗†‡§¶‖&^]', '' -%}
-  {%- assign author_last_html = author.last | regex_replace: '([*∗†‡§¶‖&^]+)', '<sup>\1</sup>' -%}
-  {% if site.scholar.last_name contains author_last_name %}
-    {% if site.scholar.first_name contains author.first %}
-      {% assign author_is_self = true %}
-    {% endif %}
-  {%- endif -%}
-  {% assign coauthor_url = null %}
-  {%- assign clean_last_name = author_last_name | downcase | remove_accents -%}
-  {% if site.data.coauthors[clean_last_name] %}
-    {%- for coauthor in site.data.coauthors[clean_last_name] -%}
-      {% if coauthor.firstname contains author.first %}
-        {%- assign coauthor_url = coauthor.url -%}
-        {% break %}
-      {%- endif -%}
-    {% endfor %}
-  {%- endif -%}
-  {%- if forloop.length > 1 -%}
-    {% if forloop.first == false -%}
-      {%- if forloop.length > 2 %}, {% elsif forloop.length == 2 %}  {% endif %}
-    {%- endif %}
-    {%- if forloop.last and author_array_limit == author_array_size %}and {% endif -%}
-  {% endif %}
-  {%- if author_is_self -%}
-    <strong>{{- author.first }} {{ author_last_html -}}</strong>
-  {%- else -%}
-    {%- if coauthor_url -%}
-      <a href="{{ coauthor_url }}">{{- author.first }} {{ author_last_html -}}</a>
-    {%- else -%}
-      {{- author.first }} {{ author_last_html -}}
-    {% endif %}
-  {%- endif -%}
-{% endfor %}
-{%- assign more_authors = author_array_size | minus: author_array_limit -%}
-{% if more_authors > 0 %}
-  {%- assign more_authors_hide = more_authors | append: ' more author' -%}
-  {%- if more_authors > 1 -%}
-    {% assign more_authors_hide = more_authors_hide | append: 's' %}
-  {%- endif -%}
-  {% assign more_authors_show = '' %}
-  {%- for author in include.entry.author_array offset: author_array_limit -%}
-    {% assign more_authors_show = more_authors_show | append: author.first | append: ' ' | append: author.last %}
-    {% unless forloop.last %}
-      {% assign more_authors_show = more_authors_show | append: ', ' %}
-    {% endunless %}
+{% assign additional = author_count | minus: limit %}
+{% assign author_ui = site.data.i18n[lang].publications %}
+{%- for author in authors -%}
+  {%- assign last_name = author.last | regex_replace: '[*∗†‡§¶‖&^]+$', '' -%}
+  {%- assign markers = author.last | remove_first: last_name -%}
+  {%- capture name -%}
+    {%- if author.first != blank -%}{{ author.first | escape }} {% endif -%}
+    {{- last_name | escape -}}
+    {%- if markers != '' %}<sup>{{ markers | escape }}</sup>{% endif -%}
+  {%- endcapture -%}
+
+  {%- assign coauthor_url = nil -%}
+  {%- assign lookup = last_name | downcase | remove_accents -%}
+  {%- for coauthor in site.data.coauthors[lookup] -%}
+    {%- if coauthor.firstname contains author.first -%}
+      {%- assign coauthor_url = coauthor.url -%}
+      {% break %}
+    {%- endif -%}
   {%- endfor -%}
-  {%- assign more_authors_show = more_authors_show | regex_replace: '([*∗†‡§¶‖&^]+)', '<sup>\1</sup>' -%}
-  , and
-  <span
-    class="bib-more-authors"
-    title="click to view {{ more_authors_hide }}"
-    onclick="
-        var element = this;
-        element.title = '';
-        var more_authors_text = element.textContent.trim() == '{{ more_authors_hide }}' ? '{{ more_authors_show }}' : '{{ more_authors_hide }}';
-        var cursorPosition = 0;
-        var textAdder = setInterval(function(){
-          element.innerHTML = more_authors_text.substring(0, cursorPosition + 1);
-          if (++cursorPosition == more_authors_text.length){
-            clearInterval(textAdder);
-          }
-      }, '{{ site.more_authors_animation_delay }}');
-    "
-  >
-    {{- more_authors_hide -}}
+
+  {%- if forloop.index0 == limit -%}
+    <details class="bib-more-authors">
+      <summary>{{ author_ui.more_authors | replace: '%count%', additional }}</summary>
+  {%- elsif forloop.first == false -%}
+    {%- if author_count > 2 %}, {% else %} {% endif -%}
+    {%- if forloop.last %}and {% endif -%}
+  {%- endif -%}
+
+  {%- if site.scholar.last_name contains last_name and site.scholar.first_name contains author.first -%}
+    <strong>{{ name }}</strong>
+  {%- elsif coauthor_url -%}
+    <a href="{{ coauthor_url | escape }}">{{ name }}</a>
+  {%- else -%}
+    {{ name }}
+  {%- endif -%}
+{%- else -%}
+  <span class="bib-no-authors">{{ author_ui.authors_unavailable }}</span>
+{%- endfor -%}
+{% if additional > 0 %}</details>{% endif %}
+{% assign team_groups = include.entry | team_roles: site.data.members %}
+{% if team_groups.size > 0 %}
+  <span class="bib-roles">
+    {% for group in team_groups %}
+      {% assign role_key = group[0] %}
+      <span data-role="{{ role_key }}"><b>{{ author_ui.roles[role_key] }}</b> {{ group[1] | join: ', ' | escape }}</span>
+    {% endfor %}
   </span>
+{% else %}
+  <span class="bib-roles"><span data-role="unconfirmed">{{ author_ui.team_unconfirmed }}</span></span>
 {% endif %}
